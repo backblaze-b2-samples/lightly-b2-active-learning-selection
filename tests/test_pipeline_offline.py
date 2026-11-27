@@ -116,11 +116,29 @@ def test_cleanup_outside_a_run_prefix_never_sweeps(tmp_path):
     s3.seed("pool/demo/other.png", b"not ours")
     store = B2Store(s3, "bucket", "", Ledger(tmp_path / "l.jsonl"))
     store.put("pool/demo/ours.png", b"ours")
-    store.ledger.record({"event": "intent", "key": "pool/demo/cut.png"})
-    s3.seed("pool/demo/cut.png", b"written, but the response never arrived")
+    store.ledger.record({"event": "intent", "key": "pool/demo/cut.png", "time": time.time()})
+    s3.seed("pool/demo/cut.png", b"written, but the response never arrived")  # after the attempt
     res = pipeline.cleanup(store, store.ledger)
-    assert res["remaining"] == 0 and res["plain_deletes"] == 1
+    assert res["remaining"] == 0 and res["plain_deletes"] == 0 and res["left_alone"] == []
     assert s3.objects == {"pool/demo/other.png": b"not ours"}
+    assert not any(v["marker"] for v in s3.versions)  # versions deleted exactly, no delete markers
+
+
+def test_cut_short_upload_never_hides_another_writers_older_object(tmp_path):
+    s3 = FakeS3()
+    s3.seed("pool/demo/shared.png", b"another writer's object", when=time.time() - 3600)
+    store = B2Store(s3, "bucket", "", Ledger(tmp_path / "l.jsonl"))
+    # this run tried to upload the same key but was cut short before anything was written
+    store.ledger.record({"event": "intent", "key": "pool/demo/shared.png", "time": time.time()})
+    res = pipeline.cleanup(store, store.ledger)
+    assert res["deleted"] == 0 and res["left_alone"] == ["pool/demo/shared.png"]
+    assert s3.objects == {"pool/demo/shared.png": b"another writer's object"}
+    assert "left alone" in pipeline.format_cleanup(res)
+    # if the cut-short upload did land, only that newer version goes; the older one is current again
+    s3.seed("pool/demo/shared.png", b"this run's interrupted upload")
+    res = pipeline.cleanup(store, store.ledger)
+    assert res["deleted"] == 1 and res["left_alone"] == []
+    assert s3.objects == {"pool/demo/shared.png": b"another writer's object"}
 
 
 def test_empty_or_missing_pool_is_a_pool_error(tmp_path, store):
@@ -157,3 +175,9 @@ def test_demo_refuses_a_used_prefix(tmp_path):
 def test_subset_table_round_trip():
     rows = [{"rank": 1, "name": "a", "key": "p/a", "sha256": "0" * 64, "fps_distance": 0.0}]
     assert shards.parquet_to_rows(shards.subset_to_parquet(rows))[0]["name"] == "a"
+
+
+def test_report_rejects_zero_trials(tmp_path, store):
+    from b2_active_learning.errors import ConfigError
+    with pytest.raises(ConfigError, match="--trials must be at least 1"):
+        pipeline.report_round(store, COLL, MODEL, "round-001", {"a": "x"}, trials=0)

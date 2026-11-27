@@ -27,7 +27,7 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
 | Offline tests (what CI runs) | `make test-offline` | No |
 | Tests | `make test` (offline + real-B2 integration, 200 images) | Yes |
 | Demo against real B2 | `make demo` (3,000 images; `KEEP=1` keeps the objects) | Yes |
-| Read back a kept demo | `make verify NONCE=<nonce>` | Yes |
+| Read back a kept demo | `make verify NONCE=<nonce>` (mismatches and a summary; `ALL=1` lists every object) | Yes |
 | Cleanup | `make cleanup NONCE=<nonce>` | Yes |
 
 ## B2 integration
@@ -63,7 +63,9 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
   print progress to stderr at least every 2 seconds: `progress.Progress` has a heartbeat
   thread for slow single steps, is used as a context manager so the heartbeat stops on errors,
   and objects of 8 MB or more (the checkpoint) show byte progress (`storage._CountingBody`,
-  `storage._read_body`).
+  `storage._read_body`). Inside one slow step the text still changes: training reports the
+  forward and backward pass per ResNet stage (`model.attach_stage_notes`), and embedding counts
+  image views after every one of the 8 views (64-image batches on CPU).
 - Expected failures raise an `errors.SampleError` subclass; the CLI prints one line and exits
   with its code: 2 usage, 3 configuration, 4 B2 access, 5 missing or empty pool or embeddings,
   6 dataset download or checksum, 7 device, 8 nonce already used, 9 unsafe checkpoint,
@@ -72,7 +74,10 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
 - Library safety defaults stay on: checkpoints load with `torch.load(weights_only=True)`
   (`model.load_checkpoint`), Pillow's decompression-bomb limit stays at its default
   (`images.decode_image`), and nothing is written to local paths derived from object keys.
-  Negative tests: `tests/test_safety.py`.
+  Negative tests: `tests/test_safety.py`. Local folders: `prepare-eurosat --out` only replaces a
+  pool whose `pool.json` carries `dataset.POOL_TOOL`, deletes it file by file, and builds in a
+  fresh `tempfile.mkdtemp` folder (`dataset.build_balanced_pool`); tests in
+  `tests/test_selection_and_data.py`.
 - The selection algorithm is this sample's own code (`selection.py`), not lightly's.
 - No pretrained weights are downloaded: never add zoo or torchvision pretrained weights.
 - Linux installs CPU-only PyTorch wheels through `[tool.uv.sources]` in `pyproject.toml`;

@@ -114,6 +114,28 @@ def ssl_transform(image_size: int) -> SimCLRTransform:
     )
 
 
+# Parts of a training step that report when they run, so progress text changes several
+# times inside one slow step (a 256-image batch takes several seconds on CPU).
+STAGE_MODULES = ("backbone.layer1", "backbone.layer2", "backbone.layer3", "backbone.layer4",
+                 "projection_head")
+
+
+def attach_stage_notes(model: nn.Module, report) -> list:
+    """Forward hooks (and gradient hooks on their outputs) that call report("forward layer2"),
+    report("backward layer2") and so on. Returns the handles; remove them when done."""
+    handles = []
+    for name in STAGE_MODULES:
+        short = name.rsplit(".", 1)[-1]
+
+        def on_forward(module, inputs, output, short=short):
+            report(f"forward {short}")
+            if isinstance(output, torch.Tensor) and output.requires_grad:
+                output.register_hook(lambda grad, short=short: report(f"backward {short}"))
+
+        handles.append(model.get_submodule(name).register_forward_hook(on_forward))
+    return handles
+
+
 def train_simclr(images, cfg: TrainConfig, device: torch.device) -> SimCLRModel:
     """Train SimCLR from scratch on PIL images. Prints epoch, batch and loss every few seconds."""
     if len(images) < 2:
@@ -133,37 +155,53 @@ def train_simclr(images, cfg: TrainConfig, device: torch.device) -> SimCLRModel:
     steps = cfg.epochs * len(loader)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 0.5 * (1 + math.cos(math.pi * s / steps)))
     with Progress("train SimCLR", cfg.epochs, "epochs") as progress:
-        model.train()
-        for epoch in range(cfg.epochs):
-            total, n = 0.0, 0
-            for b, (x0, x1) in enumerate(loader):
-                x0, x1 = x0.to(device), x1.to(device)
-                loss = criterion(model(x0), model(x1))
-                opt.zero_grad()
-                loss.backward()
-                opt.step()
-                sched.step()
-                total += float(loss.detach())
-                n += 1
-                progress.note(f"epoch {epoch + 1}/{cfg.epochs} batch {b + 1}/{len(loader)} loss {total / n:.4f}")
-            progress.update(1, f"epoch {epoch + 1}/{cfg.epochs} loss {total / max(n, 1):.4f}")
+        where = {"step": "", "loss": ""}
+
+        def report(stage: str) -> None:
+            progress.note(f"{where['step']} {stage}{where['loss']}")
+
+        handles = attach_stage_notes(model, report)
+        try:
+            model.train()
+            for epoch in range(cfg.epochs):
+                total, n = 0.0, 0
+                for b, (x0, x1) in enumerate(loader):
+                    where["step"] = f"epoch {epoch + 1}/{cfg.epochs} batch {b + 1}/{len(loader)}"
+                    x0, x1 = x0.to(device), x1.to(device)
+                    loss = criterion(model(x0), model(x1))
+                    opt.zero_grad()
+                    loss.backward()
+                    report("optimizer step")
+                    opt.step()
+                    sched.step()
+                    total += float(loss.detach())
+                    n += 1
+                    where["loss"] = f", loss {total / n:.4f}"
+                    report("done")
+                progress.update(1, f"epoch {epoch + 1}/{cfg.epochs} loss {total / max(n, 1):.4f}")
+        finally:
+            for h in handles:
+                h.remove()
         progress.done()
     model.eval()
     return model
 
 
 def embed_images(model: SimCLRModel, images, device: torch.device, image_size: int,
-                 batch_size: int = 256) -> np.ndarray:
+                 batch_size: int = 0) -> np.ndarray:
     """Projection-head embeddings (N, 128) float32, averaged over the 8 flips/rotations.
 
-    Prints progress every few seconds.
+    Progress counts image views (8 per image) and advances after every view of every
+    batch; batches are 256 images on a GPU and 64 on CPU, so it moves every few seconds.
     """
+    batch_size = batch_size or (64 if device.type == "cpu" else 256)
     tf = T.Compose([T.Resize((image_size, image_size)), T.ToTensor(), T.Normalize(**IMAGENET_NORM)])
     model.eval()
     out = []
-    with Progress("embed", len(images), "images") as progress:
+    batches = (len(images) + batch_size - 1) // batch_size
+    with Progress("embed", len(images) * 8, "image views") as progress:
         with torch.no_grad():
-            for i in range(0, len(images), batch_size):
+            for b, i in enumerate(range(0, len(images), batch_size)):
                 chunk = images[i:i + batch_size]
                 x = torch.stack([tf(im) for im in chunk]).to(device)
                 total = 0
@@ -171,8 +209,8 @@ def embed_images(model: SimCLRModel, images, device: torch.device, image_size: i
                     for flip in (False, True):
                         v = torch.rot90(x, turns, (2, 3))
                         total = total + model(torch.flip(v, (3,)) if flip else v).float()
+                        progress.update(len(chunk), f"batch {b + 1}/{batches}")
                 out.append((total / 8).cpu().numpy())
-                progress.update(len(chunk))
         progress.done()
     return np.concatenate(out).astype(np.float32) if out else np.zeros((0, EMBEDDING_DIM), np.float32)
 

@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import zipfile
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 from PIL import Image
 
 from b2_active_learning import dataset, selection, shards
-from b2_active_learning.errors import DatasetError
+from b2_active_learning.errors import ConfigError, DatasetError
 
 
 def clusters(n_clusters=6, per=30, dim=32, seed=0):
@@ -110,3 +111,70 @@ def test_download_with_matching_checksum_is_kept(tmp_path):
     with pytest.raises(DatasetError):
         dataset.ensure_eurosat(tmp_path / "cache", url=src.as_uri(), expected_sha256=digest,
                                expected_size=13)
+
+
+def test_out_folder_with_a_labels_csv_and_user_files_is_refused_untouched(tmp_path):
+    archive = tmp_path / "a.zip"
+    _fake_archive(archive)
+    out = tmp_path / "myframes"
+    out.mkdir()
+    (out / "labels.csv").write_text("name,label\nframe1.jpg,ok\n")
+    (out / "my-notes.txt").write_text("keep me")
+    with pytest.raises(ConfigError):
+        dataset.build_balanced_pool(archive, 6, 0, out)
+    assert sorted(p.name for p in out.iterdir()) == ["labels.csv", "my-notes.txt"]
+    assert (out / "my-notes.txt").read_text() == "keep me"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.zip", "myframes"]  # no temp left behind
+
+
+def test_pool_json_without_the_tool_marker_is_refused(tmp_path):
+    archive = tmp_path / "a.zip"
+    _fake_archive(archive)
+    out = tmp_path / "pool"
+    out.mkdir()
+    (out / "pool.json").write_text('{"count": 6, "seed": 0}')
+    with pytest.raises(ConfigError):
+        dataset.build_balanced_pool(archive, 6, 0, out)
+    assert (out / "pool.json").read_text() == '{"count": 6, "seed": 0}'
+
+
+def test_a_sibling_tmp_folder_is_never_touched(tmp_path):
+    archive = tmp_path / "a.zip"
+    _fake_archive(archive)
+    sibling = tmp_path / "pool.tmp"
+    sibling.mkdir()
+    (sibling / "user.txt").write_text("not ours")
+    images_dir, _ = dataset.build_balanced_pool(archive, 6, 0, tmp_path / "pool")
+    assert len(list(images_dir.iterdir())) == 6
+    assert (sibling / "user.txt").read_text() == "not ours"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.zip", "pool", "pool.tmp"]
+
+
+def test_own_pool_is_rebuilt_for_a_new_count_but_not_if_a_user_file_was_added(tmp_path):
+    archive = tmp_path / "a.zip"
+    _fake_archive(archive)
+    out = tmp_path / "pool"
+    dataset.build_balanced_pool(archive, 6, 0, out)
+    images_dir, labels = dataset.build_balanced_pool(archive, 9, 0, out)
+    assert len(list(images_dir.iterdir())) == 9 and len(dataset.read_labels(labels)) == 9
+    assert json.loads((out / "pool.json").read_text())["tool"] == dataset.POOL_TOOL
+    (out / "images" / "mine.png").write_bytes(b"user file")
+    with pytest.raises(ConfigError):
+        dataset.build_balanced_pool(archive, 12, 0, out)
+    assert (out / "images" / "mine.png").read_bytes() == b"user file"
+    assert len(list((out / "images").iterdir())) == 10  # 9 tiles plus the user file, all kept
+
+
+def test_an_empty_out_folder_is_used_and_a_failed_build_leaves_no_temp_folder(tmp_path):
+    out = tmp_path / "pool"
+    out.mkdir()
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("unrelated/file.txt", b"x")
+    with pytest.raises(DatasetError):
+        dataset.build_balanced_pool(bad, 6, 0, out)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["bad.zip", "pool"]
+    archive = tmp_path / "a.zip"
+    _fake_archive(archive)
+    images_dir, _ = dataset.build_balanced_pool(archive, 3, 0, out)
+    assert len(list(images_dir.iterdir())) == 3

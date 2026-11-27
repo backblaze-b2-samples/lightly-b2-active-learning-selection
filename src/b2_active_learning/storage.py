@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -90,8 +91,8 @@ def b2_errors(action: str, rel_key: str | None = None):
         if code in _AUTH_CODES or status in (401, 403):
             raise B2AccessError(
                 f"{action}: B2 rejected the request ({code or status}); check "
-                "B2_APPLICATION_KEY_ID and B2_APPLICATION_KEY, and that the key can read, "
-                "list and write this bucket"
+                "B2_APPLICATION_KEY_ID and B2_APPLICATION_KEY, and that the key has the "
+                "listFiles, readFiles, writeFiles and deleteFiles capabilities on this bucket"
             ) from None
         raise B2AccessError(f"{action}: B2 returned an error ({code or status}){where}") from None
     except EndpointConnectionError:
@@ -191,6 +192,14 @@ class Ledger:
                 seen.setdefault((e["key"], e.get("version_id")), None)
         return list(seen)
 
+    def intent_times(self) -> dict[str, float]:
+        """key -> time (epoch seconds) of the first upload attempt this ledger records."""
+        out: dict[str, float] = {}
+        for e in self.entries():
+            if e.get("event") == "intent" and isinstance(e.get("time"), (int, float)):
+                out.setdefault(e["key"], float(e["time"]))
+        return out
+
     def unconfirmed(self) -> list[str]:
         """Keys with an intent line but no recorded put (an upload cut short)."""
         done = {k for k, _ in self.versions()}
@@ -219,7 +228,7 @@ class B2Store:
     def put(self, rel: str, data: bytes, content_type: str = "application/octet-stream") -> dict:
         target = self.full(rel)
         if self.ledger:
-            self.ledger.record({"event": "intent", "key": target})
+            self.ledger.record({"event": "intent", "key": target, "time": time.time()})
         with b2_errors("upload", rel):
             if len(data) >= LARGE_OBJECT_BYTES:
                 with Progress(f"upload {rel}", len(data), "MB", scale=1e6) as progress:
@@ -282,6 +291,18 @@ class B2Store:
                 versions += [(v["Key"], v.get("VersionId")) for v in page.get("Versions", [])]
                 markers += [(m["Key"], m.get("VersionId")) for m in page.get("DeleteMarkers", [])]
         return versions, markers
+
+    def versions_of(self, full_key: str) -> list[tuple[str, float]]:
+        """(version id, last-modified epoch seconds) of every version at exactly this key."""
+        out = []
+        with b2_errors("list versions"):
+            pages = self.client.get_paginator("list_object_versions").paginate(
+                Bucket=self.bucket, Prefix=full_key
+            )
+            for page in pages:
+                out += [(v.get("VersionId"), v["LastModified"].timestamp())
+                        for v in page.get("Versions", []) if v["Key"] == full_key]
+        return out
 
     def any_object(self, rel_prefix: str = "") -> bool:
         with b2_errors("list"):

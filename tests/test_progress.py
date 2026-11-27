@@ -89,3 +89,29 @@ def test_entry_point_prints_starting_lines_until_the_first_output(monkeypatch, c
     assert [l for l in err if l.startswith("starting:")][:2] and err.index("first line") >= 2
     assert all(l.startswith("starting:") for l in err[:err.index("first line")])
     assert not any(l.startswith("starting:") for l in err[err.index("first line") + 1:])
+
+
+def test_embedding_counter_advances_after_every_view_inside_a_batch(monkeypatch, capsys):
+    monkeypatch.setattr(progress, "DEFAULT_INTERVAL", 0.15)
+    ims = [Image.new("RGB", (16, 16)) for _ in range(4)]
+    model.embed_images(_SlowModel(), ims, torch.device("cpu"), 16)  # one batch, 8 views of 0.1 s
+    counts = [int(re.search(r": (\d+)/32 image views", l).group(1))
+              for l in lines(capsys.readouterr().err, "embed")]
+    assert counts == sorted(counts) and len(set(counts)) >= 4 and counts[-1] == 32
+
+
+def test_training_progress_text_changes_inside_one_step(monkeypatch):
+    notes = []
+    real_note = progress.Progress.note
+    monkeypatch.setattr(progress.Progress, "note", lambda self, extra: (notes.append(extra), real_note(self, extra)))
+    ims = [Image.new("RGB", (32, 32), (i * 40, 0, 0)) for _ in range(2) for i in range(4)]
+    net = model.train_simclr(ims, model.TrainConfig(epochs=1, batch_size=8, image_size=32), torch.device("cpu"))
+    stages = [n.split(" ", 4)[-1] for n in notes]
+    for part in ("layer1", "layer4", "projection_head"):
+        assert any(s.startswith(f"forward {part}") for s in stages), stages
+        assert any(s.startswith(f"backward {part}") for s in stages), stages
+    assert any("optimizer step" in s for s in stages)
+    assert len(notes) >= 15  # many text changes within the single training step
+    # the hooks are removed after training, so embedding does not report training stages
+    for name in model.STAGE_MODULES:
+        assert not net.get_submodule(name)._forward_hooks

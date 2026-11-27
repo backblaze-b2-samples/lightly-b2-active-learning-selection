@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import dataset, model, pipeline, selection
 from .config import load_config
-from .errors import INTERRUPTED_EXIT_CODE, ConfigError, SampleError
+from .errors import INTERRUPTED_EXIT_CODE, ConfigError, SampleError, VerificationError
 from .progress import log
 from .storage import MAX_PRESIGN_SECONDS, B2Store, Ledger, make_s3_client
 
@@ -76,7 +76,14 @@ def cmd_select(args):
         "(links are in the manifest, never printed)")
 
 
+def _at_least_one(**values) -> None:
+    for name, value in values.items():
+        if value < 1:
+            raise ConfigError(f"--{name} must be at least 1")
+
+
 def cmd_report(args):
+    _at_least_one(trials=args.trials)
     store = _store(args)
     labels = dataset.read_labels(Path(args.labels)) if args.labels else None
     rep = pipeline.report_round(store, pipeline.check_name(args.collection, "--collection"), args.model,
@@ -86,13 +93,16 @@ def cmd_report(args):
 
 def cmd_verify(args):
     store = _store(args, ledger_required=True)
-    rows = pipeline.verify_ledger(store, store.ledger)
+    rows = pipeline.verify_ledger(store, store.ledger, raise_on_mismatch=False)
+    bad = [r for r in rows if not r["match"]]
+    shown = rows if args.all else bad
     if args.json:
-        print(json.dumps(rows, indent=2))
+        print(json.dumps(shown, indent=2))
     else:
-        for r in rows:
+        for r in shown:
             print(f"{r['key']}  {r['size']}  {r['sha256']}  match={'yes' if r['match'] else 'no'}")
-    log(f"verify: {len(rows)} objects read back, bytes and SHA-256 match the run ledger")
+    log(f"verify: {len(rows)} objects read back; {len(rows) - len(bad)} match the run ledger in size "
+        f"and SHA-256, {len(bad)} differ" + ("" if args.all or not rows else " (--all lists every object)"))
     if store.prefix:
         listed = dict(store.list(""))
         extra = sorted(set(listed) - {r["key"] for r in rows})
@@ -103,6 +113,8 @@ def cmd_verify(args):
         log(f"verify: list_object_versions shows {len(versions)} versions and {len(markers)} delete "
             f"markers under the run prefix; {len(set(versions) - recorded)} versions not in the ledger, "
             f"{len(recorded - set(versions))} ledger versions missing")
+    if bad:
+        raise VerificationError(f"{len(bad)} object(s) differ from what the run wrote, first: {bad[0]['key']}")
 
 
 def cmd_cleanup(args):
@@ -111,11 +123,14 @@ def cmd_cleanup(args):
 
 
 def cmd_demo(args):
+    # validate every numeric option before any download or upload
+    _at_least_one(images=args.images, budget=args.budget, trials=args.trials)
+    train = _train_cfg(args)
     nonce = args.nonce = args.nonce or pipeline.new_nonce()
     cfg = load_config()
     store = B2Store(make_s3_client(cfg), cfg.bucket, pipeline.run_prefix(nonce))
     device = model.pick_device(args.device)
-    rep = pipeline.run_demo(store, WORKDIR, nonce, args.images, args.budget, _train_cfg(args),
+    rep = pipeline.run_demo(store, WORKDIR, nonce, args.images, args.budget, train,
                             device, args.keep, args.expires, args.trials)
     print(pipeline.format_report(rep))
 
@@ -190,6 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("verify", help="read back every object a run wrote; compare size and SHA-256")
     _common(p)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--all", action="store_true",
+                   help="list every object with its size and SHA-256 (default: only mismatches)")
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("cleanup", help="delete exactly the keys a run wrote (from its ledger)")

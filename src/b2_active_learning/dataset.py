@@ -13,6 +13,7 @@ import os
 import random
 import re
 import shutil
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -78,68 +79,119 @@ def ensure_eurosat(cache_dir: Path, url: str = EUROSAT_URL, expected_sha256: str
     return path
 
 
+POOL_TOOL = "lightly-b2-active-learning-selection prepare-eurosat"
+_TILE = re.compile(r"^tile-[0-9]{5}\.jpg$")
+
+
+def _pool_meta(out_dir: Path) -> dict | None:
+    """The pool.json this tool wrote in out_dir, or None (missing, unreadable or foreign)."""
+    try:
+        meta = json.loads((out_dir / "pool.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) and meta.get("tool") == POOL_TOOL else None
+
+
+def _check_only_own_files(out_dir: Path) -> list[str]:
+    """Raise unless out_dir holds only what prepare-eurosat writes; return the tile names."""
+    images_dir = out_dir / "images"
+    entries = set(os.listdir(out_dir))
+    tiles = os.listdir(images_dir) if images_dir.is_dir() else []
+    foreign = (entries - {"images", "labels.csv", "pool.json"}) | {
+        t for t in tiles if not _TILE.match(t) or not (images_dir / t).is_file()}
+    if foreign:
+        raise ConfigError(f"--out {out_dir.name} holds files prepare-eurosat did not write; "
+                          "choose a new folder (nothing was changed)")
+    return tiles
+
+
+def _remove_own_pool(out_dir: Path) -> None:
+    """Delete a pool this tool built, file by file (never a recursive delete)."""
+    images_dir = out_dir / "images"
+    tiles = _check_only_own_files(out_dir)
+    for t in tiles:
+        (images_dir / t).unlink()
+    if images_dir.is_dir():
+        images_dir.rmdir()
+    for name in ("labels.csv", "pool.json"):
+        (out_dir / name).unlink(missing_ok=True)
+    out_dir.rmdir()
+
+
 def build_balanced_pool(zip_path: Path, count: int, seed: int, out_dir: Path) -> tuple[Path, Path]:
     """Extract `count` images, balanced across classes, to out_dir/images with neutral names.
 
-    Returns (images_dir, labels_csv). Reuses an earlier extraction only when its pool.json
-    records the same count, seed and archive; otherwise rebuilds it.
+    Returns (images_dir, labels_csv). `out_dir` must be new, empty, or a pool this tool
+    built (its pool.json carries the tool marker); anything else is refused untouched. A
+    matching earlier pool (same count, seed and archive) is reused. The new pool is built in
+    a fresh temporary folder created by this call beside out_dir, then moved into place.
     """
     if count < 1:
         raise ConfigError("--images must be at least 1")
-    images_dir, labels_csv, meta_path = out_dir / "images", out_dir / "labels.csv", out_dir / "pool.json"
-    meta = {"count": count, "seed": seed, "archive_sha256": EUROSAT_SHA256}
+    out_dir = Path(out_dir)
+    images_dir, labels_csv = out_dir / "images", out_dir / "labels.csv"
+    meta = {"tool": POOL_TOOL, "count": count, "seed": seed, "archive_sha256": EUROSAT_SHA256}
     if out_dir.exists():
-        try:
-            if json.loads(meta_path.read_text()) == meta and labels_csv.is_file() and images_dir.is_dir():
-                return images_dir, labels_csv
-        except (OSError, ValueError):
-            pass
-        ours = meta_path.is_file() or labels_csv.is_file() or not any(out_dir.iterdir())
-        if not ours:
-            raise ConfigError(f"--out {out_dir.name} exists and is not a pool made by prepare-eurosat; "
-                              "choose a new folder")
+        if not out_dir.is_dir():
+            raise ConfigError(f"--out {out_dir.name} is a file, not a folder")
+        existing = _pool_meta(out_dir)
+        if existing is None and any(out_dir.iterdir()):
+            raise ConfigError(f"--out {out_dir.name} is not empty and is not a pool made by "
+                              "prepare-eurosat; choose a new folder (nothing was changed)")
+        if existing == meta and labels_csv.is_file() and images_dir.is_dir():
+            return images_dir, labels_csv
+        if existing is not None:
+            _check_only_own_files(out_dir)  # refuse before building anything
     try:
         zf = zipfile.ZipFile(zip_path)
     except zipfile.BadZipFile:
         raise DatasetError("the EuroSAT archive is not a valid zip; delete it and rerun") from None
-    by_class: dict[str, list[zipfile.ZipInfo]] = {}
-    with zf:
-        for info in zf.infolist():
-            m = _MEMBER.match(info.filename)
-            if m and info.file_size <= _MAX_MEMBER_BYTES:
-                by_class.setdefault(m.group(1), []).append(info)
-        classes = sorted(by_class)
-        if not classes:
-            raise DatasetError("the EuroSAT archive has no images in the expected layout")
-        rng = random.Random(seed)
-        per_class = {c: count // len(classes) for c in classes}
-        for c in classes[: count % len(classes)]:
-            per_class[c] += 1
-        picked: list[tuple[zipfile.ZipInfo, str]] = []
-        for c in classes:
-            members = sorted(by_class[c], key=lambda i: i.filename)
-            if per_class[c] > len(members):
-                raise DatasetError(f"--images {count} needs more images per class than EuroSAT has")
-            picked += [(m, c) for m in rng.sample(members, per_class[c])]
-        rng.shuffle(picked)  # file order says nothing about the class
-        tmp = out_dir.with_name(out_dir.name + ".tmp")
-        shutil.rmtree(tmp, ignore_errors=True)
-        (tmp / "images").mkdir(parents=True)
-        with Progress("prepare pool", len(picked), "images") as progress:
-            rows = []
-            for i, (info, label) in enumerate(picked):
-                name = f"tile-{i:05d}.jpg"  # our own name: archive paths never reach the filesystem
-                (tmp / "images" / name).write_bytes(zf.read(info))
-                rows.append((name, label))
-                progress.update()
-            progress.done()
-    with open(tmp / "labels.csv", "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["name", "label"])
-        w.writerows(rows)
-    (tmp / "pool.json").write_text(json.dumps(meta, sort_keys=True) + "\n")
-    shutil.rmtree(out_dir, ignore_errors=True)
-    os.replace(tmp, out_dir)
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.building-", dir=out_dir.parent))
+    try:
+        by_class: dict[str, list[zipfile.ZipInfo]] = {}
+        with zf:
+            for info in zf.infolist():
+                m = _MEMBER.match(info.filename)
+                if m and info.file_size <= _MAX_MEMBER_BYTES:
+                    by_class.setdefault(m.group(1), []).append(info)
+            classes = sorted(by_class)
+            if not classes:
+                raise DatasetError("the EuroSAT archive has no images in the expected layout")
+            rng = random.Random(seed)
+            per_class = {c: count // len(classes) for c in classes}
+            for c in classes[: count % len(classes)]:
+                per_class[c] += 1
+            picked: list[tuple[zipfile.ZipInfo, str]] = []
+            for c in classes:
+                members = sorted(by_class[c], key=lambda i: i.filename)
+                if per_class[c] > len(members):
+                    raise ConfigError(f"--images {count} needs more images per class than EuroSAT has")
+                picked += [(m, c) for m in rng.sample(members, per_class[c])]
+            rng.shuffle(picked)  # file order says nothing about the class
+            (tmp / "images").mkdir()
+            with Progress("prepare pool", len(picked), "images") as progress:
+                rows = []
+                for i, (info, label) in enumerate(picked):
+                    name = f"tile-{i:05d}.jpg"  # our own name: archive paths never reach the filesystem
+                    (tmp / "images" / name).write_bytes(zf.read(info))
+                    rows.append((name, label))
+                    progress.update()
+                progress.done()
+        with open(tmp / "labels.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["name", "label"])
+            w.writerows(rows)
+        (tmp / "pool.json").write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
+        if out_dir.exists():
+            if _pool_meta(out_dir) is not None:
+                _remove_own_pool(out_dir)
+            else:
+                out_dir.rmdir()  # empty (checked above); fails safely if something appeared since
+        os.replace(tmp, out_dir)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)  # only the folder this call created
+        raise
     return images_dir, labels_csv
 
 

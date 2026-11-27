@@ -98,3 +98,58 @@ def test_expiry_over_seven_days_is_a_usage_error():
     with pytest.raises(SystemExit) as e:
         main(["select", "--collection", "c", "--round", "r", "--budget", "1", "--expires", "700000"])
     assert e.value.code == 2
+
+
+@pytest.mark.parametrize("argv", [
+    ["report", "--collection", "c", "--round", "r1", "--trials", "0"],
+    ["report", "--collection", "c", "--round", "r1", "--trials", "-5"],
+    ["demo", "--trials", "0"],
+    ["demo", "--images", "0"],
+    ["demo", "--budget", "0"],
+])
+def test_bad_counts_are_one_line_config_errors_before_any_work(argv, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)  # no credentials here: validation must come first
+    for k in GOOD:
+        monkeypatch.delenv(k, raising=False)
+    assert main(argv) == 3
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1 and "must be at least 1" in err[0] and "Traceback" not in err[0]
+    assert not (tmp_path / ".local").exists()  # nothing downloaded, nothing marked as used
+
+
+def test_verify_prints_only_mismatches_and_a_summary(tmp_path, monkeypatch, capsys):
+    from fakes import FakeS3
+
+    from b2_active_learning import cli
+    from b2_active_learning.pipeline import run_prefix
+    from b2_active_learning.storage import B2Store, Ledger
+
+    store = B2Store(FakeS3(), "bucket", run_prefix("verify-test"), Ledger(tmp_path / "l.jsonl"))
+    for i in range(5):
+        store.put(f"pool/c/img-{i}.png", b"original %d" % i)
+    for v in store.client.versions:  # corrupt the stored bytes of the version the run wrote
+        if v["Key"] == store.full("pool/c/img-3.png"):
+            v["Body"] = b"corrupted"
+    monkeypatch.setattr(cli, "_store", lambda args, ledger_required=False: store)
+    assert main(["verify", "--nonce", "verify-test"]) == 10
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [l for l in out.splitlines() if "img-3.png" in l and "match=no" in l]
+    assert len(out.splitlines()) == 1
+    assert "5 objects read back; 4 match the run ledger in size and SHA-256, 1 differ" in err
+    assert main(["verify", "--nonce", "verify-test", "--all"]) == 10
+    assert len(capsys.readouterr().out.splitlines()) == 5
+
+
+def test_access_denied_names_the_key_capabilities_without_secrets():
+    from botocore.exceptions import ClientError
+
+    from b2_active_learning.errors import B2AccessError
+    from b2_active_learning.storage import b2_errors
+
+    with pytest.raises(B2AccessError) as e:
+        with b2_errors("list"):
+            raise ClientError({"Error": {"Code": "AccessDenied"},
+                               "ResponseMetadata": {"HTTPStatusCode": 403}}, "ListObjectsV2")
+    msg = str(e.value)
+    for cap in ("listFiles", "readFiles", "writeFiles", "deleteFiles"):
+        assert cap in msg

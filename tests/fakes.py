@@ -5,6 +5,7 @@ import io
 import itertools
 import threading
 import time
+from datetime import datetime, timezone
 
 
 class _Body:
@@ -25,7 +26,8 @@ class _Paginator:
     def paginate(self, Bucket, Prefix=""):
         if self.name == "list_object_versions":
             vs = [v for v in self.client.versions if v["Key"].startswith(Prefix)]
-            yield {"Versions": [{"Key": v["Key"], "VersionId": v["VersionId"]} for v in vs if not v["marker"]],
+            yield {"Versions": [{"Key": v["Key"], "VersionId": v["VersionId"], "LastModified": v["LastModified"]}
+                                for v in vs if not v["marker"]],
                    "DeleteMarkers": [{"Key": v["Key"], "VersionId": v["VersionId"]} for v in vs if v["marker"]]}
             return
         keys = sorted(k for k in self.client.objects if k.startswith(Prefix))
@@ -56,8 +58,11 @@ class FakeS3:
                 out[v["Key"]] = v["Body"]
         return out
 
-    def seed(self, key: str, body: bytes):
-        self.versions.append({"Key": key, "VersionId": f"v{next(self._ids)}", "Body": body, "marker": False})
+    def seed(self, key: str, body: bytes, when: float | None = None):
+        """Another writer's object (when: epoch seconds of its last-modified time, default now)."""
+        stamp = datetime.fromtimestamp(time.time() if when is None else when, timezone.utc)
+        self.versions.append({"Key": key, "VersionId": f"v{next(self._ids)}", "Body": body, "marker": False,
+                              "LastModified": stamp})
 
     def put_object(self, Bucket, Key, Body, ContentType=None):
         self.calls.append("put_object")
@@ -75,6 +80,7 @@ class FakeS3:
         with self._lock:
             vid = f"v{next(self._ids)}"
             self.versions.append({"Key": Key, "VersionId": vid, "Body": bytes(Body), "marker": False,
+                                  "LastModified": datetime.now(timezone.utc),
                                   "ContentType": ContentType})
             self.put_count += 1
             n = self.put_count
@@ -119,5 +125,6 @@ class FakeS3:
                                      if not (v["Key"] == o["Key"] and v["VersionId"] == o["VersionId"])]
                 else:  # versioned bucket: a plain delete only adds a delete marker
                     self.versions.append({"Key": o["Key"], "VersionId": f"m{next(self._ids)}",
-                                          "Body": b"", "marker": True})
+                                          "Body": b"", "marker": True,
+                                          "LastModified": datetime.now(timezone.utc)})
         return {}

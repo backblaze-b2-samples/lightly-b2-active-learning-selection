@@ -35,6 +35,8 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 NONCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$")
 DEFAULT_EXPIRES = 24 * 3600
 DEFAULT_SHARD_ROWS = 1000
+# Tolerance between this machine's clock and B2's when matching an interrupted upload's version.
+CLOCK_SKEW_SECONDS = 2.0
 # Training settings of the small B2 integration test pool (200 images): more epochs and a
 # smaller batch than the 3,000-image demo, so the model still gets a few hundred updates.
 TEST_EPOCHS = 100
@@ -268,6 +270,8 @@ def select_round(store: B2Store, collection: str, model_name: str, round_name: s
 def report_round(store: B2Store, collection: str, model_name: str, round_name: str,
                  labels: dict[str, str] | None, trials: int = 1000, seed: int = 0) -> dict:
     """Pool size, subset size and class coverage versus seeded random subsets of the same size."""
+    if trials < 1:
+        raise ConfigError("--trials must be at least 1")
     names, _, _, _ = read_embeddings(store, collection, model_name)
     base = sel_prefix(collection, round_name)
     try:
@@ -333,7 +337,8 @@ def format_report(r: dict) -> str:
 
 # ---- verify and cleanup ------------------------------------------------------------------
 
-def verify_ledger(store: B2Store, ledger: Ledger, workers: int = 16) -> list[dict]:
+def verify_ledger(store: B2Store, ledger: Ledger, workers: int = 16,
+                  raise_on_mismatch: bool = True) -> list[dict]:
     """Read back every object the ledger says was written; compare size and SHA-256."""
     written = ledger.written()
     if not written:
@@ -351,7 +356,7 @@ def verify_ledger(store: B2Store, ledger: Ledger, workers: int = 16) -> list[dic
         out = run_parallel(check, sorted(written.items()), workers)
         progress.done()
     bad = [r["key"] for r in out if not r["match"]]
-    if bad:
+    if bad and raise_on_mismatch:
         raise VerificationError(f"{len(bad)} object(s) differ from what the run wrote, first: {bad[0]}")
     return out
 
@@ -397,12 +402,22 @@ def cleanup(store: B2Store, ledger: Ledger) -> dict:
 def _cleanup(store: B2Store, ledger: Ledger, stage: Progress) -> dict:
     pairs = ledger.versions()
     run_scoped = store.prefix.startswith(RUN_ROOT)
+    left_alone = []
+    attempts = ledger.intent_times()
     for k in ledger.unconfirmed():
-        if run_scoped:
+        if run_scoped:  # a run prefix is unique to its nonce: every version there is this run's
             found, _ = store.list_versions_full(k)
             pairs += [(vk, vid) for vk, vid in found if vk == k]
-        else:
-            pairs.append((k, None))
+            continue
+        # Elsewhere another writer may own older versions of the same key: delete only versions
+        # written after this run's upload attempt began, never a plain delete that would hide
+        # someone else's object; report keys with nothing that new.
+        started = attempts.get(k)
+        newer = [(k, vid) for vid, modified in store.versions_of(k)
+                 if vid and started is not None and modified >= started - CLOCK_SKEW_SECONDS]
+        pairs += newer
+        if not newer:
+            left_alone.append(store.rel(k))
     pairs = list(dict.fromkeys(pairs))
 
     def present():
@@ -424,7 +439,7 @@ def _cleanup(store: B2Store, ledger: Ledger, stage: Progress) -> dict:
     store.delete_versions(exists)
     stage.note("listing the run prefix again")
     out = {"recorded": len(pairs), "deleted": len(exists), "already_gone": len(pairs) - len(exists),
-           "plain_deletes": sum(1 for _, v in exists if not v)}
+           "plain_deletes": sum(1 for _, v in exists if not v), "left_alone": left_alone}
     versions, current, markers = present()
     if run_scoped:
         out.update(versions_left=len(versions), markers_left=len(markers), objects_left=len(current))
@@ -443,6 +458,10 @@ def format_cleanup(res: dict) -> str:
         msg += f"; {res['remaining']} of them remain"
     if res.get("plain_deletes"):
         msg += f" ({res['plain_deletes']} without a VersionId: deleted by key only)"
+    if res.get("left_alone"):
+        shown = ", ".join(res["left_alone"][:5]) + (" ..." if len(res["left_alone"]) > 5 else "")
+        msg += (f"; {len(res['left_alone'])} interrupted upload(s) left alone because no version of "
+                f"the key is newer than the attempt (check by hand): {shown}")
     return msg
 
 

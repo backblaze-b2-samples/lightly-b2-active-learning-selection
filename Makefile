@@ -1,9 +1,10 @@
 # Every target runs inside the uv-managed environment of this repo; nothing is installed globally.
 # NONCE: test/demo run id (default: a fresh <UTC time>-<4 hex>). KEEP=1: keep demo objects.
-# DEVICE: auto (default), mps, cuda or cpu for training and embedding.
+# DEVICE: auto (default), mps, cuda or cpu for training and embedding. ALL=1: verify lists every object.
 NONCE ?=
 KEEP ?=
 DEVICE ?=
+ALL ?=
 
 .PHONY: setup test test-offline demo verify cleanup
 
@@ -23,7 +24,7 @@ demo:
 
 verify:
 	@test -n "$(NONCE)" || { echo "usage: make verify NONCE=<nonce of a KEEP=1 demo>" >&2; exit 2; }
-	uv run lightly-b2-select verify --nonce $(NONCE)
+	uv run lightly-b2-select verify --nonce $(NONCE) $(if $(ALL),--all,)
 
 cleanup:
 	@test -n "$(NONCE)" || { echo "usage: make cleanup NONCE=<nonce of a KEEP=1 demo>" >&2; exit 2; }

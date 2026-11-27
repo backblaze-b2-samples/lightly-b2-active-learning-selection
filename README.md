@@ -14,8 +14,9 @@ covers.
 
 ## Quick start
 
-You need a Backblaze B2 bucket and an application key for it, [uv](https://docs.astral.sh/uv/)
-and `make`. An Apple silicon Mac (MPS) or an NVIDIA GPU (CUDA) is used when present; otherwise
+You need a Backblaze B2 bucket and an application key for it with the `listFiles`, `readFiles`,
+`writeFiles` and `deleteFiles` capabilities (cleanup deletes object versions and lists them to
+confirm), plus [uv](https://docs.astral.sh/uv/) and `make`. An Apple silicon Mac (MPS) or an NVIDIA GPU (CUDA) is used when present; otherwise
 everything runs on CPU, much slower (see the timings below; `DEVICE=cpu` forces it).
 
 ```bash
@@ -108,20 +109,26 @@ To keep the objects for a look, then remove them:
 
 ```bash
 make demo KEEP=1              # prints its nonce
-make verify NONCE=<nonce>     # reads every object back: size and SHA-256 against the ledger
+make verify NONCE=<nonce>     # reads every object back; prints mismatches and a summary (ALL=1 lists all)
 make cleanup NONCE=<nonce>    # deletes exactly the versions the run wrote
 ```
 
 Cleanup only ever calls `delete_objects` on (key, version) pairs listed in the ledger, never a
 prefix sweep. If a run is interrupted, uploads already in flight finish and are recorded before
-cleanup starts, and no new upload begins.
+cleanup starts, and no new upload begins. An upload cut short before B2 answered has no recorded
+`VersionId`: under a test or demo run prefix (unique to its nonce) cleanup deletes the versions at
+that exact key; anywhere else it deletes only versions written after the upload attempt started,
+never a plain delete that could hide another writer's object, and lists any key it left alone.
 The EuroSAT download and local pools stay in `.local/`; delete that folder to reclaim the space.
 
 ## Use it on your own images
 
 The B2 commands (`upload`, `embed`, `select`, `report`, `verify`, `cleanup`) take `--prefix`
 (default: none, so keys start at `pool/`, `embeddings/` and so on) and `--ledger FILE` to record
-what they write; `prepare-eurosat` and `demo` do not. `--nonce N` instead works inside the test
+what they write; `prepare-eurosat` and `demo` do not. `prepare-eurosat --out` must be a new or
+empty folder, or a pool that `prepare-eurosat` built itself (its `pool.json` carries the tool's
+marker); any other folder is refused untouched, and the pool is built in a fresh temporary folder
+beside it. `--nonce N` instead works inside the test
 run prefix `create-sample/lightly-b2-active-learning-selection/N/` with the ledger
 `.local/runs/N/ledger.jsonl`: on these commands it continues that run (a later `cleanup --nonce N`
 removes everything the run wrote). Only `demo` refuses a nonce that was already used.
