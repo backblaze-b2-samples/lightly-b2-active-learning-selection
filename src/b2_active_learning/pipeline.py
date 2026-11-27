@@ -26,7 +26,7 @@ import numpy as np
 from . import dataset, images, model, selection, shards
 from .errors import ConfigError, PoolError, PrefixInUseError, VerificationError
 from .parallel import run_parallel
-from .progress import Progress, log
+from .progress import Progress, log, staged
 from .storage import USER_AGENT_EXTRA, B2Store, Ledger, sha256_hex
 
 REPO = "lightly-b2-active-learning-selection"
@@ -106,7 +106,9 @@ def upload_pool(store: B2Store, source: Path, collection: str, workers: int = 32
 def load_pool(store: B2Store, collection: str, image_size: int, workers: int = 32):
     """Download and decode the pool. Returns (names, keys, sha256s, PIL images)."""
     base = pool_prefix(collection)
-    listing = [(k, s) for k, s in store.list(base) if images.is_image_key(k)]
+    with Progress("list pool", None) as p:
+        listing = [(k, s) for k, s in store.list(base) if images.is_image_key(k)]
+        p.done(f"{len(listing)} images")
     if not listing:
         raise PoolError(f"no images under pool/{collection}/: upload images first (the 'upload' command)")
     too_big = [k for k, s in listing if s > images.MAX_IMAGE_BYTES]
@@ -123,16 +125,19 @@ def load_pool(store: B2Store, collection: str, image_size: int, workers: int = 3
         blobs = run_parallel(fetch, [k for k, _ in listing], workers)
         progress.done()
     names, keys, shas, ims = [], [], [], []
-    for (rel, _), data in zip(listing, blobs):
-        name = rel[len(base):]
-        try:
-            ims.append(images.decode_image(data, image_size))
-        except images.ImageRejected as e:
-            log(f"skip {name}: {e}")
-            continue
-        names.append(name)
-        keys.append(store.full(rel))
-        shas.append(sha256_hex(data))
+    with Progress("decode pool", len(listing), "images") as progress:
+        for (rel, _), data in zip(listing, blobs):
+            name = rel[len(base):]
+            progress.update()
+            try:
+                ims.append(images.decode_image(data, image_size))
+            except images.ImageRejected as e:
+                log(f"skip {name}: {e}")
+                continue
+            names.append(name)
+            keys.append(store.full(rel))
+            shas.append(sha256_hex(data))
+        progress.done()
     if not ims:
         raise PoolError(f"no decodable images under pool/{collection}/")
     return names, keys, shas, ims
@@ -223,6 +228,7 @@ def previous_selected(store: B2Store, collection: str, round_name: str) -> set[s
     return out
 
 
+@staged("select")
 def select_round(store: B2Store, collection: str, model_name: str, round_name: str, budget: int,
                  expires: int = DEFAULT_EXPIRES, pca_dims: int = selection.DEFAULT_PCA_DIMS) -> dict:
     """Pick `budget` images by farthest-point sampling; write subset.parquet and manifest.json."""
@@ -258,6 +264,7 @@ def select_round(store: B2Store, collection: str, model_name: str, round_name: s
 
 # ---- report ---------------------------------------------------------------------------
 
+@staged("report")
 def report_round(store: B2Store, collection: str, model_name: str, round_name: str,
                  labels: dict[str, str] | None, trials: int = 1000, seed: int = 0) -> dict:
     """Pool size, subset size and class coverage versus seeded random subsets of the same size."""
@@ -381,6 +388,13 @@ def cleanup(store: B2Store, ledger: Ledger) -> dict:
     test or demo run prefix (unique per nonce) every version at that exact key is this run's,
     so they are looked up and deleted; elsewhere that key gets a plain delete.
     """
+    with Progress("cleanup", None) as stage:
+        out = _cleanup(store, ledger, stage)
+        stage.done()
+    return out
+
+
+def _cleanup(store: B2Store, ledger: Ledger, stage: Progress) -> dict:
     pairs = ledger.versions()
     run_scoped = store.prefix.startswith(RUN_ROOT)
     for k in ledger.unconfirmed():
@@ -403,9 +417,12 @@ def cleanup(store: B2Store, ledger: Ledger) -> dict:
             current |= {k for k, _ in store.list_full(parent)}
         return versions, current, []
 
+    stage.note("listing what this run wrote")
     versions, current, _ = present()
     exists = [(k, v) for k, v in pairs if ((k, v) in versions if v else k in current)]
+    stage.note(f"deleting {len(exists)} object versions")
     store.delete_versions(exists)
+    stage.note("listing the run prefix again")
     out = {"recorded": len(pairs), "deleted": len(exists), "already_gone": len(pairs) - len(exists),
            "plain_deletes": sum(1 for _, v in exists if not v)}
     versions, current, markers = present()

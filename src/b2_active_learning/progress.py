@@ -6,6 +6,7 @@ on CPU or a large single-object transfer. Use it as a context manager so the
 heartbeat stops when the stage ends, also on errors and Ctrl-C.
 """
 
+import functools
 import sys
 import threading
 import time
@@ -44,9 +45,12 @@ class Progress:
         if self.total:
             pct = 100.0 * self.count / self.total
             body = f"{self._fmt(self.count)}/{self._fmt(self.total)} {self.unit} ({pct:.0f}%)"
-        else:
+        elif self.count or self.unit:
             body = f"{self._fmt(self.count)} {self.unit}"
-        return f"{self.label}: {body.strip()}{(' ' + extra) if extra else ''} [{elapsed:.0f}s]"
+        else:
+            body = ""
+        text = " ".join(t for t in (body.strip(), extra) if t)
+        return f"{self.label}: {text + ' ' if text else ''}[{elapsed:.0f}s]"
 
     def _emit_if_due(self, force: bool = False) -> None:
         now = time.monotonic()
@@ -102,3 +106,16 @@ class Progress:
         else:
             self.close()
         return False
+
+
+def staged(label: str):
+    """Decorator: run a step that has no natural count inside a heartbeat-only Progress."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            with Progress(label, None) as p:
+                result = fn(*args, **kwargs)
+                p.done()
+            return result
+        return wrapper
+    return deco

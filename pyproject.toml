@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-lightly-b2-select = "b2_active_learning.cli:main"
+lightly-b2-select = "b2_active_learning.entry:main"
 
 [dependency-groups]
 dev = ["pytest==9.2.0"]
