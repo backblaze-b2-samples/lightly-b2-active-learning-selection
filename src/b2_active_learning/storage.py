@@ -21,8 +21,12 @@ from botocore.config import Config
 from botocore.exceptions import (
     BotoCoreError,
     ClientError,
+    ConnectionClosedError,
     EndpointConnectionError,
+    IncompleteReadError,
     NoCredentialsError,
+    ReadTimeoutError,
+    ResponseStreamingError,
 )
 
 from .config import B2Config
@@ -32,6 +36,9 @@ from .progress import Progress
 USER_AGENT_EXTRA = "b2ai-lightly-active-learning-selection"
 # Single objects at least this large (the model checkpoint) show byte progress while they move.
 LARGE_OBJECT_BYTES = 8 * 1024 * 1024
+# A download whose body is cut off mid-transfer is requested again, up to this many times in all.
+READ_ATTEMPTS = 3
+_BODY_ERRORS = (IncompleteReadError, ReadTimeoutError, ResponseStreamingError, ConnectionClosedError)
 # SigV4 presigned URLs are valid for at most 7 days.
 MAX_PRESIGN_SECONDS = 7 * 24 * 3600
 
@@ -251,15 +258,21 @@ class B2Store:
         return self.put(rel, data, "application/json")
 
     def get(self, rel: str) -> bytes:
-        with b2_errors("download", rel):
-            resp = self.client.get_object(Bucket=self.bucket, Key=self.full(rel))
-            return _read_body(resp, rel)
+        return self.get_full(self.full(rel))
 
     def get_full(self, full_key: str, version_id: str | None = None) -> bytes:
+        """Download one object. A body cut off mid-transfer (which botocore's own retries do
+        not cover) is requested again, up to READ_ATTEMPTS times in all."""
         extra = {"VersionId": version_id} if version_id else {}
-        with b2_errors("download", self.rel(full_key)):
-            resp = self.client.get_object(Bucket=self.bucket, Key=full_key, **extra)
-            return _read_body(resp, self.rel(full_key))
+        rel = self.rel(full_key)
+        with b2_errors("download", rel):
+            for attempt in range(1, READ_ATTEMPTS + 1):
+                try:
+                    resp = self.client.get_object(Bucket=self.bucket, Key=full_key, **extra)
+                    return _read_body(resp, rel)
+                except _BODY_ERRORS:
+                    if attempt == READ_ATTEMPTS:
+                        raise
 
     def list(self, rel_prefix: str = "", on_page=None) -> list[tuple[str, int]]:
         """(key relative to the store prefix, size) for every object under rel_prefix."""

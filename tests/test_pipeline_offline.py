@@ -181,3 +181,30 @@ def test_report_rejects_zero_trials(tmp_path, store):
     from b2_active_learning.errors import ConfigError
     with pytest.raises(ConfigError, match="--trials must be at least 1"):
         pipeline.report_round(store, COLL, MODEL, "round-001", {"a": "x"}, trials=0)
+
+
+def test_a_download_cut_off_mid_body_is_requested_again(tmp_path, store):
+    from botocore.exceptions import IncompleteReadError
+
+    store.put("pool/demo/a.png", b"abc" * 1000)
+    real_get = store.client.get_object
+    calls = {"n": 0}
+
+    class _CutBody:
+        def read(self, size=-1):
+            raise IncompleteReadError(actual_bytes=10, expected_bytes=3000)
+
+    def flaky_get(**kw):
+        calls["n"] += 1
+        return {"Body": _CutBody(), "ContentLength": 3000} if calls["n"] == 1 else real_get(**kw)
+
+    store.client.get_object = flaky_get
+    assert store.get("pool/demo/a.png") == b"abc" * 1000 and calls["n"] == 2
+
+    def always_cut(**kw):
+        return {"Body": _CutBody(), "ContentLength": 3000}
+
+    store.client.get_object = always_cut
+    from b2_active_learning.errors import B2AccessError
+    with pytest.raises(B2AccessError, match="IncompleteReadError"):
+        store.get("pool/demo/a.png")
