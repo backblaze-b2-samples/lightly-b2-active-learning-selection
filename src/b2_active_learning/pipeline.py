@@ -453,7 +453,8 @@ def _cleanup(store: B2Store, ledger: Ledger, stage: Progress) -> dict:
     versions, current, _ = present("listing what this run wrote")
     exists = [(k, v) for k, v in pairs if ((k, v) in versions if v else k in current)]
     stage.note(f"deleting {len(exists)} object versions")
-    store.delete_versions(exists)
+    store.delete_versions(
+        exists, on_chunk=lambda n: stage.note(f"deleting: {n}/{len(exists)} object versions deleted"))
     stage.note("listing the run prefix again")
     out = {"recorded": len(pairs), "deleted": len(exists), "already_gone": len(pairs) - len(exists),
            "plain_deletes": sum(1 for _, v in exists if not v), "left_alone": left_alone}

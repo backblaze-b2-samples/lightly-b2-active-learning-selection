@@ -154,3 +154,4 @@ def test_cleanup_reports_each_listing_page(tmp_path, monkeypatch):
     res = pipeline.cleanup(store, store.ledger)
     assert res["versions_left"] == res["markers_left"] == res["objects_left"] == 0
     assert any("versions listed" in n for n in notes) and any("current objects listed" in n for n in notes)
+    assert any("5/5 object versions deleted" in n for n in notes)

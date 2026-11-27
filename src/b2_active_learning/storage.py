@@ -343,15 +343,16 @@ class B2Store:
                 "get_object", Params={"Bucket": self.bucket, "Key": full_key}, ExpiresIn=expires
             )
 
-    def delete_versions(self, pairs: list[tuple[str, str | None]]) -> int:
+    def delete_versions(self, pairs: list[tuple[str, str | None]], on_chunk=None,
+                        chunk_size: int = 200) -> int:
         """Delete exactly these (key, version id) pairs, never a prefix sweep.
 
         A pair without a version id is a plain delete of that exact key (on a versioned
         bucket that only hides the object behind a delete marker).
         """
         done = 0
-        for i in range(0, len(pairs), 1000):
-            chunk = pairs[i:i + 1000]
+        for i in range(0, len(pairs), chunk_size):  # small requests, so progress moves often
+            chunk = pairs[i:i + chunk_size]
             objects = [{"Key": k, "VersionId": v} if v else {"Key": k} for k, v in chunk]
             with b2_errors("cleanup"):
                 resp = self.client.delete_objects(
@@ -364,4 +365,6 @@ class B2Store:
                     f"({errors[0].get('Code')}); rerun the cleanup command"
                 )
             done += len(chunk)
+            if on_chunk:
+                on_chunk(done)
         return done
