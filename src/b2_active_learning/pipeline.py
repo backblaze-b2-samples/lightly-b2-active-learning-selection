@@ -26,7 +26,7 @@ import numpy as np
 from . import dataset, images, model, selection, shards
 from .errors import ConfigError, PoolError, PrefixInUseError, VerificationError
 from .parallel import run_parallel
-from .progress import Progress, log, staged
+from .progress import Progress, log, staged, startup_step
 from .storage import USER_AGENT_EXTRA, B2Store, Ledger, sha256_hex
 
 REPO = "lightly-b2-active-learning-selection"
@@ -472,6 +472,7 @@ def run_demo(store: B2Store, workdir: Path, nonce: str, n_images: int, budget: i
              trials: int = 1000, keep_note: str | None = None) -> dict:
     """The whole flow on EuroSAT under the run prefix; cleans up unless keep."""
     run_dir = workdir / "runs" / nonce
+    startup_step("checking that the run prefix in B2 is unused")
     if run_dir.exists() or store.any_object():
         raise PrefixInUseError(
             f"nonce {nonce} was already used (a run prefix is never reused); omit NONCE for a fresh one"

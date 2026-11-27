@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from .progress import FIRST_LINE
+from .progress import FIRST_LINE, STARTUP, startup_step
 
 # (step shown to the user, module imported in that step), in order
 STARTUP_STEPS = (
@@ -25,19 +25,19 @@ STARTUP_STEPS = (
 def main() -> int:
     start = time.monotonic()
     done = threading.Event()
-    state = {"step": STARTUP_STEPS[0][0]}
+    startup_step(STARTUP_STEPS[0][0])
 
     def tick():
         while not done.wait(2.0) and not FIRST_LINE.is_set():
-            print(f"starting: {state['step']} [{time.monotonic() - start:.0f}s]",
+            print(f"starting: {STARTUP['step']} [{time.monotonic() - start:.0f}s]",
                   file=sys.stderr, flush=True)
 
     threading.Thread(target=tick, daemon=True).start()
     try:
         for step, module in STARTUP_STEPS:
-            state["step"] = step
+            startup_step(step)
             importlib.import_module(module)
-        state["step"] = "reading configuration and connecting to B2"
+        startup_step("reading configuration")
         from .cli import main as cli_main
         return cli_main()
     finally:

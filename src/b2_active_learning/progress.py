@@ -17,6 +17,12 @@ DEFAULT_INTERVAL = 2.0
 # Set by the first progress or log line; the console entry point prints "starting" lines
 # until then (entry.py).
 FIRST_LINE = threading.Event()
+# What the command is doing before its first line; entry.py shows it on its "starting" lines.
+STARTUP = {"step": ""}
+
+
+def startup_step(text: str) -> None:
+    STARTUP["step"] = text
 
 
 def log(msg: str) -> None:

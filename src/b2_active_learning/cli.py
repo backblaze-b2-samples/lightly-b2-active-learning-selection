@@ -8,7 +8,7 @@ from pathlib import Path
 from . import dataset, model, pipeline, selection
 from .config import load_config
 from .errors import INTERRUPTED_EXIT_CODE, ConfigError, SampleError, VerificationError
-from .progress import log
+from .progress import log, startup_step
 from .storage import MAX_PRESIGN_SECONDS, B2Store, Ledger, make_s3_client
 
 WORKDIR = Path(".local")
@@ -128,7 +128,9 @@ def cmd_demo(args):
     train = _train_cfg(args)
     nonce = args.nonce = args.nonce or pipeline.new_nonce()
     cfg = load_config()
+    startup_step("opening the B2 client")
     store = B2Store(make_s3_client(cfg), cfg.bucket, pipeline.run_prefix(nonce))
+    startup_step("checking the compute device")
     device = model.pick_device(args.device)
     rep = pipeline.run_demo(store, WORKDIR, nonce, args.images, args.budget, train,
                             device, args.keep, args.expires, args.trials)
