@@ -1,0 +1,44 @@
+[project]
+name = "lightly-b2-active-learning-selection"
+version = "0.1.0"
+description = "Pick which images to label first: self-supervised lightly embeddings and farthest-point sampling over an unlabeled image pool stored in Backblaze B2."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "lightly==1.6.1",
+    "torch==2.15.0",
+    "torchvision==0.29.2",
+    "pyarrow==26.0.1",
+    "boto3==1.44.12",
+    "numpy==2.5.5",
+    "pillow==13.0.0",
+    "python-dotenv==1.2.4",
+]
+
+[project.scripts]
+lightly-b2-select = "b2_active_learning.cli:main"
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/b2_active_learning"]
+
+# Linux installs CPU-only PyTorch wheels (CI and CPU servers); macOS uses PyPI wheels with MPS.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["b2: needs real Backblaze B2 credentials (integration test)"]

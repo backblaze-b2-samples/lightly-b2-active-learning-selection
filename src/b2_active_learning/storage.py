@@ -1,0 +1,243 @@
+"""Backblaze B2 access over the S3-compatible API (boto3).
+
+`make_s3_client` is the only place an S3 client is built. Every object this
+sample writes goes through `B2Store.put`, which records the exact key in a
+local ledger first, so cleanup can delete exactly those keys and nothing else.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    EndpointConnectionError,
+    NoCredentialsError,
+)
+
+from .config import B2Config
+from .errors import B2AccessError, ConfigError, PoolError
+
+USER_AGENT_EXTRA = "b2ai-lightly-active-learning-selection"
+# SigV4 presigned URLs are valid for at most 7 days.
+MAX_PRESIGN_SECONDS = 7 * 24 * 3600
+
+_AUTH_CODES = {
+    "InvalidAccessKeyId",
+    "SignatureDoesNotMatch",
+    "AccessDenied",
+    "Unauthorized",
+    "InvalidToken",
+    "ExpiredToken",
+    "Forbidden",
+    "401",
+    "403",
+}
+
+
+def make_s3_client(cfg: B2Config):
+    """The one S3 client factory: B2 endpoint from B2_REGION, custom user agent, SigV4."""
+    return boto3.client(
+        "s3",
+        endpoint_url=cfg.endpoint,
+        region_name=cfg.region,
+        aws_access_key_id=cfg.key_id,
+        aws_secret_access_key=cfg.key,
+        config=Config(
+            user_agent_extra="b2ai-lightly-active-learning-selection",
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+            signature_version="s3v4",
+            retries={"max_attempts": 5, "mode": "standard"},
+            max_pool_connections=32,
+            connect_timeout=10,
+            read_timeout=60,
+        ),
+    )
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@contextmanager
+def b2_errors(action: str, rel_key: str | None = None):
+    """Turn boto errors into short, secret-safe errors with distinct exit codes."""
+    where = f" ({rel_key})" if rel_key else ""
+    try:
+        yield
+    except ClientError as e:
+        code = str(e.response.get("Error", {}).get("Code", ""))
+        status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if code in ("NoSuchKey", "404") and rel_key is not None:
+            raise PoolError(f"{action}: object not found{where}") from None
+        if code == "NoSuchBucket":
+            raise B2AccessError(
+                f"{action}: the bucket in B2_BUCKET_NAME does not exist in region B2_REGION"
+            ) from None
+        if code in _AUTH_CODES or status in (401, 403):
+            raise B2AccessError(
+                f"{action}: B2 rejected the request ({code or status}); check "
+                "B2_APPLICATION_KEY_ID and B2_APPLICATION_KEY, and that the key can read, "
+                "list and write this bucket"
+            ) from None
+        raise B2AccessError(f"{action}: B2 returned an error ({code or status}){where}") from None
+    except EndpointConnectionError:
+        raise B2AccessError(
+            f"{action}: could not reach the B2 endpoint for B2_REGION; check the region "
+            "name and your network"
+        ) from None
+    except NoCredentialsError:
+        raise ConfigError(f"{action}: no B2 credentials configured") from None
+    except BotoCoreError as e:
+        raise B2AccessError(f"{action}: B2 request failed ({type(e).__name__}){where}") from None
+
+
+class Ledger:
+    """Append-only local record of every key a run writes (JSON lines).
+
+    The intent line is written and flushed BEFORE the upload, so even an
+    interrupted upload is covered by cleanup.
+    """
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def record(self, event: dict) -> None:
+        line = json.dumps(event, sort_keys=True) + "\n"
+        with self._lock, open(self.path, "a", encoding="utf-8") as f:
+            f.write(line)
+            f.flush()
+
+    def entries(self) -> list[dict]:
+        if not self.path.is_file():
+            return []
+        out = []
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line:
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue  # a line cut by an interruption; its intent line was flushed earlier
+        return out
+
+    def keys(self) -> list[str]:
+        """Every key this ledger names, in first-seen order."""
+        seen: dict[str, None] = {}
+        for e in self.entries():
+            if isinstance(e.get("key"), str):
+                seen.setdefault(e["key"], None)
+        return list(seen)
+
+    def written(self) -> dict[str, dict]:
+        """key -> the last completed write (size and sha256)."""
+        out: dict[str, dict] = {}
+        for e in self.entries():
+            if e.get("event") == "put" and isinstance(e.get("key"), str):
+                out[e["key"]] = e
+        return out
+
+
+class B2Store:
+    """Keys are given relative to `prefix`; the prefix is prepended here and only here."""
+
+    def __init__(self, client, bucket: str, prefix: str = "", ledger: Ledger | None = None):
+        if prefix and not prefix.endswith("/"):
+            prefix += "/"
+        if prefix.startswith("/"):
+            raise ConfigError("--prefix must not start with '/'")
+        self.client = client
+        self.bucket = bucket
+        self.prefix = prefix
+        self.ledger = ledger
+
+    def full(self, rel: str) -> str:
+        return self.prefix + rel
+
+    def rel(self, full_key: str) -> str:
+        return full_key[len(self.prefix):] if full_key.startswith(self.prefix) else full_key
+
+    def put(self, rel: str, data: bytes, content_type: str = "application/octet-stream") -> dict:
+        key = self.full(rel)
+        if self.ledger:
+            self.ledger.record({"event": "intent", "key": key})
+        with b2_errors("upload", rel):
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
+        entry = {"event": "put", "key": key, "size": len(data), "sha256": sha256_hex(data)}
+        if self.ledger:
+            self.ledger.record(entry)
+        return entry
+
+    def put_json(self, rel: str, obj) -> dict:
+        data = (json.dumps(obj, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        return self.put(rel, data, "application/json")
+
+    def get(self, rel: str) -> bytes:
+        with b2_errors("download", rel):
+            resp = self.client.get_object(Bucket=self.bucket, Key=self.full(rel))
+            return resp["Body"].read()
+
+    def get_full(self, full_key: str) -> bytes:
+        with b2_errors("download", self.rel(full_key)):
+            resp = self.client.get_object(Bucket=self.bucket, Key=full_key)
+            return resp["Body"].read()
+
+    def list(self, rel_prefix: str = "") -> list[tuple[str, int]]:
+        """(key relative to the store prefix, size) for every object under rel_prefix."""
+        return [(self.rel(k), s) for k, s in self.list_full(self.full(rel_prefix))]
+
+    def list_full(self, full_prefix: str) -> list[tuple[str, int]]:
+        """(full key, size) for every object under an absolute key prefix."""
+        out = []
+        with b2_errors("list"):
+            pages = self.client.get_paginator("list_objects_v2").paginate(
+                Bucket=self.bucket, Prefix=full_prefix
+            )
+            for page in pages:
+                for obj in page.get("Contents", []):
+                    out.append((obj["Key"], int(obj["Size"])))
+        return out
+
+    def any_object(self, rel_prefix: str = "") -> bool:
+        with b2_errors("list"):
+            resp = self.client.list_objects_v2(
+                Bucket=self.bucket, Prefix=self.full(rel_prefix), MaxKeys=1
+            )
+        return bool(resp.get("Contents"))
+
+    def presign_get(self, full_key: str, expires: int) -> str:
+        if not 1 <= expires <= MAX_PRESIGN_SECONDS:
+            raise ConfigError(f"link expiry must be between 1 and {MAX_PRESIGN_SECONDS} seconds")
+        with b2_errors("presign"):
+            return self.client.generate_presigned_url(
+                "get_object", Params={"Bucket": self.bucket, "Key": full_key}, ExpiresIn=expires
+            )
+
+    def delete_exact(self, full_keys: list[str]) -> int:
+        """Delete exactly these keys (never a prefix sweep). Returns how many were requested."""
+        done = 0
+        for i in range(0, len(full_keys), 1000):
+            chunk = full_keys[i:i + 1000]
+            with b2_errors("cleanup"):
+                resp = self.client.delete_objects(
+                    Bucket=self.bucket,
+                    Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": True},
+                )
+            errors = resp.get("Errors") or []
+            if errors:
+                raise B2AccessError(
+                    f"cleanup: B2 refused to delete {len(errors)} object(s) "
+                    f"({errors[0].get('Code')}); rerun the cleanup command"
+                )
+            done += len(chunk)
+        return done

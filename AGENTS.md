@@ -1,0 +1,70 @@
+# AGENTS.md
+
+Canonical instructions for AI coding agents and people working on
+`lightly-b2-active-learning-selection`. `CLAUDE.md` only points here.
+
+## What this is
+
+A Python CLI (`lightly-b2-select`) that streams an unlabeled image pool from Backblaze B2,
+trains a small `lightly` SimCLR model on it from scratch, writes the embeddings to B2 as
+Parquet shards, picks the most diverse subset with farthest-point sampling, and writes a
+subset table, a manifest of presigned links for labelers, and a class-coverage report to B2.
+
+- Entrypoints: `src/b2_active_learning/cli.py` (`main`, subcommands `prepare-eurosat`, `upload`,
+  `embed`, `select`, `report`, `verify`, `cleanup`, `demo`); the steps live in
+  `src/b2_active_learning/pipeline.py`.
+- Extension points: a new backbone goes in `model.py` (`MODEL_NAMES`, `build_model`); a new
+  selection strategy in `selection.py` (called from `pipeline.select_round`); a new output
+  next to the others in `pipeline.py` (layout in its module docstring); new image formats in
+  `images.IMAGE_EXTENSIONS`.
+
+## Commands
+
+| Purpose | Command | Needs B2 credentials |
+|---|---|---|
+| Setup | `make setup` (`uv sync --frozen`) | No |
+| Offline tests (what CI runs) | `make test-offline` | No |
+| Tests | `make test` (offline + real-B2 integration, 200 images) | Yes |
+| Demo against real B2 | `make demo` (3,000 images; `KEEP=1` keeps the objects) | Yes |
+| Read back a kept demo | `make verify NONCE=<nonce>` | Yes |
+| Cleanup | `make cleanup NONCE=<nonce>` | Yes |
+
+## B2 integration
+
+- boto3 over the S3-compatible API. The only S3 client is built in
+  `src/b2_active_learning/storage.py` (`make_s3_client`), with
+  `Config(user_agent_extra="b2ai-lightly-active-learning-selection",
+  request_checksum_calculation="when_required", response_checksum_validation="when_required")`
+  and the endpoint `https://s3.<B2_REGION>.backblazeb2.com`. No framework builds its own client.
+  `tests/test_config_and_client.py` fails if any boto3 client in `src/` lacks the user agent.
+- S3 calls: `list_objects_v2`, `get_object`, `put_object`, `generate_presigned_url`, plus
+  `delete_objects` on exact keys for cleanup only. All go through `storage.B2Store`.
+- Configuration comes only from the environment or `.env`, under `B2_APPLICATION_KEY_ID`,
+  `B2_APPLICATION_KEY`, `B2_BUCKET_NAME`, `B2_REGION` and `B2_PUBLIC_URL_BASE` (optional,
+  unused by this CLI), with no aliases (`config.load_config`).
+- The demo and tests against real B2 write and list only under
+  `create-sample/lightly-b2-active-learning-selection/<nonce>/`, with a new nonce per run
+  (refused if already used), and clean up only the exact keys recorded in that run's ledger
+  (`.local/runs/<nonce>/ledger.jsonl`). Normal use writes under `--prefix` (default: none).
+  No bucket, lifecycle, CORS or key changes.
+
+## Conventions
+
+- Credentials, bucket names, account and bucket ids, tokens and signed URLs never reach output,
+  logs or commits. `.env` and `.local/` stay gitignored. Presigned URLs live only in
+  `manifest.json` in B2.
+- Operations that take noticeable time (download, upload, training, embedding, read-back)
+  print progress to stderr every 2 seconds (`progress.Progress`).
+- Expected failures raise an `errors.SampleError` subclass; the CLI prints one line and exits
+  with its code: 2 usage, 3 configuration, 4 B2 access, 5 missing or empty pool or embeddings,
+  6 dataset download or checksum, 7 device, 8 nonce already used, 9 unsafe checkpoint,
+  10 verification mismatch, 130 interrupted. `embed` writes `index.json` last, so an
+  interrupted run never leaves a half-written embedding set that `select` would use.
+- Library safety defaults stay on: checkpoints load with `torch.load(weights_only=True)`
+  (`model.load_checkpoint`), Pillow's decompression-bomb limit stays at its default
+  (`images.decode_image`), and nothing is written to local paths derived from object keys.
+  Negative tests: `tests/test_safety.py`.
+- The selection algorithm is this sample's own code (`selection.py`), not lightly's.
+- No pretrained weights are downloaded: never add zoo or torchvision pretrained weights.
+- Linux installs CPU-only PyTorch wheels through `[tool.uv.sources]` in `pyproject.toml`;
+  commit `uv.lock` after any dependency change.
