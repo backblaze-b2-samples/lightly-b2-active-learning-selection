@@ -14,7 +14,7 @@ GOOD = {
     "B2_APPLICATION_KEY_ID": "test-key-id",
     "B2_APPLICATION_KEY": "test-application-key",
     "B2_BUCKET_NAME": "test-bucket",
-    "B2_REGION": "us-west-004",
+    "B2_REGION": "zz-test-001",
 }
 SRC = Path(__file__).resolve().parents[1] / "src" / "b2_active_learning"
 
@@ -36,7 +36,7 @@ def test_invalid_region_is_rejected_before_any_network_call():
 
 def test_endpoint_comes_from_region_and_repr_hides_secrets():
     cfg = load_config(GOOD)
-    assert cfg.endpoint == "https://s3.us-west-004.backblazeb2.com"
+    assert cfg.endpoint == "https://s3.zz-test-001.backblazeb2.com"
     assert "test-application-key" not in repr(cfg) and "test-bucket" not in repr(cfg)
 
 
@@ -46,7 +46,7 @@ def test_client_factory_sets_user_agent_checksums_and_endpoint():
     assert conf.user_agent_extra == USER_AGENT_EXTRA == "b2ai-lightly-active-learning-selection"
     assert conf.request_checksum_calculation == "when_required"
     assert conf.response_checksum_validation == "when_required"
-    assert client.meta.endpoint_url == "https://s3.us-west-004.backblazeb2.com"
+    assert client.meta.endpoint_url == "https://s3.zz-test-001.backblazeb2.com"
 
 
 def test_every_boto3_client_in_source_sets_the_user_agent():
