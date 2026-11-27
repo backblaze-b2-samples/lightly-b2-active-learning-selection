@@ -26,6 +26,8 @@ def _store(args, ledger_required: bool = False) -> B2Store:
         ledger_path = Path(args.ledger) if getattr(args, "ledger", None) else None
     if ledger_required and ledger_path is None:
         raise ConfigError("give --nonce or --ledger so the command knows which keys a run wrote")
+    if ledger_required and not ledger_path.is_file():
+        raise ConfigError("no ledger found for that run (check the nonce or --ledger path)")
     ledger = Ledger(ledger_path) if ledger_path else None
     return B2Store(make_s3_client(cfg), cfg.bucket, prefix, ledger)
 
@@ -88,6 +90,11 @@ def cmd_verify(args):
         for r in rows:
             print(f"{r['key']}  {r['size']}  {r['sha256']}  match={'yes' if r['match'] else 'no'}")
     log(f"verify: {len(rows)} objects read back, bytes and SHA-256 match the run ledger")
+    if store.prefix:
+        listed = dict(store.list(""))
+        extra = sorted(set(listed) - {r["key"] for r in rows})
+        log(f"verify: list_objects_v2 shows {len(listed)} objects under the run prefix, "
+            f"{len(extra)} not in the ledger")
 
 
 def cmd_cleanup(args):
@@ -116,8 +123,9 @@ def _common(p, ledger=True):
         p.add_argument("--ledger", help="local JSONL file that records every key written (for cleanup)")
 
 
-def _training(p, epochs: int):
-    p.add_argument("--model", default="simclr-resnet18", choices=model.MODEL_NAMES)
+def _training(p, epochs: int, with_model: bool = True):
+    if with_model:
+        p.add_argument("--model", default="simclr-resnet18", choices=model.MODEL_NAMES)
     p.add_argument("--device", default="auto", choices=("auto", "cuda", "mps", "cpu"))
     p.add_argument("--epochs", type=int, default=epochs, help="SimCLR training epochs")
     p.add_argument("--batch-size", type=int, default=0,
@@ -190,7 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keep", action="store_true", help="keep the objects for inspection")
     p.add_argument("--expires", type=_expires, default=pipeline.DEFAULT_EXPIRES)
     p.add_argument("--trials", type=int, default=1000)
-    _training(p, epochs=30)
+    _training(p, epochs=30, with_model=False)
     p.set_defaults(func=cmd_demo)
     return ap
 

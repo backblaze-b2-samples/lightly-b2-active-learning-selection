@@ -89,7 +89,9 @@ def test_cli_rejects_bad_nonce_and_names(tmp_path, monkeypatch, capsys):
     for k, v in GOOD.items():
         monkeypatch.setenv(k, v)
     assert main(["cleanup", "--nonce", "../x"]) == 3
-    assert main(["upload", "--source", ".", "--collection", "../escape"]) in (3, 5)
+    assert main(["upload", "--source", ".", "--collection", "../escape"]) == 3
+    assert main(["cleanup", "--nonce", "never-used-nonce"]) == 3
+    assert not (tmp_path / ".local").exists()  # a mistyped nonce does not mark anything as used
 
 
 def test_expiry_over_seven_days_is_a_usage_error():

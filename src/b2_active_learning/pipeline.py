@@ -104,7 +104,7 @@ def upload_pool(store: B2Store, source: Path, collection: str, workers: int = 32
 
 # ---- embed ----------------------------------------------------------------------
 
-def load_pool(store: B2Store, collection: str, image_size: int, workers: int = 16):
+def load_pool(store: B2Store, collection: str, image_size: int, workers: int = 32):
     """Download and decode the pool. Returns (names, keys, sha256s, PIL images)."""
     base = pool_prefix(collection)
     listing = [(k, s) for k, s in store.list(base) if images.is_image_key(k)]

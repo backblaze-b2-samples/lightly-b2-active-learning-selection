@@ -36,11 +36,38 @@ images). `make test-offline` needs no credentials.
 
 ## Expected output
 
-From `make demo` on an Apple M4 Max (MPS), about __DEMO_TIME__ end to end. Progress lines repeat
-every 2 seconds; most are trimmed here.
+From `make demo` on an Apple M4 Max (MPS), about 6 minutes end to end (the first run also
+downloads EuroSAT). Progress lines repeat every 2 seconds; most are trimmed here.
 
 ```text
-__DEMO_OUTPUT__
+run: nonce 20261127T135722Z-21c9-b2, 3000 EuroSAT images, budget 10, device mps
+upload pool: starting (3000 images)
+upload pool: 1/3000 images (0%) [1s]
+upload pool: 3000/3000 images (100%) done [93s]
+download pool: starting (3000 images)
+download pool: 1/3000 images (0%) [0s]
+download pool: 3000/3000 images (100%) done [51s]
+train: SimCLR from scratch on 3000 images, device mps
+train SimCLR: starting (30 epochs)
+train SimCLR: 0/30 epochs (0%) epoch 1/30 batch 1/11 loss 6.2390 [1s]
+train SimCLR: 14/30 epochs (47%) epoch 15/30 batch 11/11 loss 5.4885 [67s]
+train SimCLR: 29/30 epochs (97%) epoch 30/30 batch 8/11 loss 5.2607 [139s]
+train SimCLR: 30/30 epochs (100%) done [141s]
+embed: 3000/3000 images (100%) done [4s]
+write shards: 3/3 shards (100%) done [1s]
+embed: 3000 embeddings in 3 shard(s)
+select: 10 of 3000 candidate images (0 already selected in earlier rounds)
+check links: 10/10 links (100%) done [2s]
+read back: 3008/3008 objects (100%) done [57s]
+verify: 3008 objects read back, bytes and SHA-256 match; 10 manifest links resolve
+cleanup: deleted 3008 keys this run wrote; 0 remain
+selection report: collection eurosat, round round-001, model simclr-resnet18
+  pool size:               3000 images (3000 not selected in earlier rounds)
+  subset size:             10 images
+  labeled check set:       3000 images, 10 classes
+  classes covered (FPS):   9 of 10
+  classes covered (random): mean 6.488 (std 0.998, min 3, max 9, 1000 seeded subsets of the same size)
+  random subsets below FPS: 98.9%
 ```
 
 The FPS line and the random line are what `reports/<round>.json` records; your numbers can differ
@@ -93,7 +120,7 @@ reports/<round>.json                                pool size, subset size, clas
 ```
 
 1. **Pool.** `upload` writes images with `put_object`. `embed` lists the pool with
-   `list_objects_v2` and streams every image with `get_object` (16 parallel requests).
+   `list_objects_v2` and streams every image with `get_object` (32 parallel requests).
 2. **Embed.** No pretrained weights: Lightly ships none under a permissive license, so the CLI
    trains a ResNet-18 from scratch on the pool itself with Lightly's SimCLR transform,
    projection head and NT-Xent loss (labels are never used; progress shows epoch, batch and
@@ -137,8 +164,9 @@ cleanup of test and demo objects also uses `delete_objects` on exact keys.
 
 - **Embedding quality.** A small ResNet-18 trained from scratch for a few hundred steps is far
   weaker than a large pretrained backbone. On the EuroSAT check set, a selection of 10 covered 8
-  classes in the runs above, against a random mean of about 6.5. With a budget of 15 or 20 the
-  gap shrank and was sometimes zero. Treat the number as a check that the loop works, not as a
+  of 10 classes (200-image test) and 9 of 10 (3,000-image demo) in our runs, against random
+  means of 6.6 and 6.5. With budgets of 15 or 20 the gap over random was smaller and
+  sometimes zero. Treat the number as a check that the loop works, not as a
   benchmark, and do not read it as a labeling-cost saving.
 - **Memory.** `embed` holds the whole pool, resized to 64x64, in memory: fine for tens of
   thousands of images, not for millions. Images are resized to a square (`--image-size`).
