@@ -10,8 +10,8 @@ trains a small `lightly` SimCLR model on it from scratch, writes the embeddings 
 Parquet shards, picks the most diverse subset with farthest-point sampling, and writes a
 subset table, a manifest of presigned links for labelers, and a class-coverage report to B2.
 
-- Entrypoints: the console script runs `src/b2_active_learning/entry.py` (`main`: a heartbeat
-  while PyTorch loads), which calls `src/b2_active_learning/cli.py` (`main`, subcommands `prepare-eurosat`, `upload`,
+- Entrypoints: the console script runs `src/b2_active_learning/entry.py` (`main`: a "starting"
+  line naming the current startup step every 2 seconds), which calls `src/b2_active_learning/cli.py` (`main`, subcommands `prepare-eurosat`, `upload`,
   `embed`, `select`, `report`, `verify`, `cleanup`, `demo`); the steps live in
   `src/b2_active_learning/pipeline.py`.
 - Extension points: a new backbone goes in `model.py` (`MODEL_NAMES`, `build_model`); a new

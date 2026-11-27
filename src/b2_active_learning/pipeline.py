@@ -108,9 +108,9 @@ def upload_pool(store: B2Store, source: Path, collection: str, workers: int = 32
 def load_pool(store: B2Store, collection: str, image_size: int, workers: int = 32):
     """Download and decode the pool. Returns (names, keys, sha256s, PIL images)."""
     base = pool_prefix(collection)
-    with Progress("list pool", None) as p:
-        listing = [(k, s) for k, s in store.list(base) if images.is_image_key(k)]
-        p.done(f"{len(listing)} images")
+    with Progress("list pool", None, "objects listed") as p:
+        listing = [(k, s) for k, s in store.list(base, on_page=p.update) if images.is_image_key(k)]
+        p.done(f"({len(listing)} images)")
     if not listing:
         raise PoolError(f"no images under pool/{collection}/: upload images first (the 'upload' command)")
     too_big = [k for k, s in listing if s > images.MAX_IMAGE_BYTES]

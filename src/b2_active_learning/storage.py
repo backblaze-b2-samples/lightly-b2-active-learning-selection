@@ -261,20 +261,28 @@ class B2Store:
             resp = self.client.get_object(Bucket=self.bucket, Key=full_key, **extra)
             return _read_body(resp, self.rel(full_key))
 
-    def list(self, rel_prefix: str = "") -> list[tuple[str, int]]:
+    def list(self, rel_prefix: str = "", on_page=None) -> list[tuple[str, int]]:
         """(key relative to the store prefix, size) for every object under rel_prefix."""
-        return [(self.rel(k), s) for k, s in self.list_full(self.full(rel_prefix))]
+        return [(self.rel(k), s) for k, s in self.list_full(self.full(rel_prefix), on_page)]
 
-    def list_full(self, full_prefix: str) -> list[tuple[str, int]]:
-        """(full key, size) for every object under an absolute key prefix."""
+    def list_full(self, full_prefix: str, on_page=None) -> list[tuple[str, int]]:
+        """(full key, size) for every object under an absolute key prefix.
+
+        on_page(n) is called after each page of n objects (pages of 500 when it is given,
+        so a long listing reports progress every page).
+        """
         out = []
+        extra = {"PaginationConfig": {"PageSize": 500}} if on_page else {}
         with b2_errors("list"):
             pages = self.client.get_paginator("list_objects_v2").paginate(
-                Bucket=self.bucket, Prefix=full_prefix
+                Bucket=self.bucket, Prefix=full_prefix, **extra
             )
             for page in pages:
-                for obj in page.get("Contents", []):
+                contents = page.get("Contents", [])
+                for obj in contents:
                     out.append((obj["Key"], int(obj["Size"])))
+                if on_page:
+                    on_page(len(contents))
         return out
 
     def list_versions_full(self, full_prefix: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:

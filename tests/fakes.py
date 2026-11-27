@@ -23,7 +23,7 @@ class _Paginator:
     def __init__(self, client, name):
         self.client, self.name = client, name
 
-    def paginate(self, Bucket, Prefix=""):
+    def paginate(self, Bucket, Prefix="", PaginationConfig=None):
         if self.name == "list_object_versions":
             vs = [v for v in self.client.versions if v["Key"].startswith(Prefix)]
             yield {"Versions": [{"Key": v["Key"], "VersionId": v["VersionId"], "LastModified": v["LastModified"]}

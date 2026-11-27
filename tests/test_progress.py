@@ -115,3 +115,13 @@ def test_training_progress_text_changes_inside_one_step(monkeypatch):
     # the hooks are removed after training, so embedding does not report training stages
     for name in model.STAGE_MODULES:
         assert not net.get_submodule(name)._forward_hooks
+
+
+def test_listing_reports_each_page(tmp_path):
+    s3 = FakeS3()
+    for i in range(7):
+        s3.seed(f"pool/c/img-{i}.png", b"x")
+    store = B2Store(s3, "bucket", "")
+    pages = []
+    listed = store.list("pool/c/", on_page=pages.append)
+    assert len(listed) == 7 and sum(pages) == 7 and len(pages) >= 3  # the fake pages by 2
