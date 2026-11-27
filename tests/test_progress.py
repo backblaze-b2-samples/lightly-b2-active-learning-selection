@@ -70,3 +70,22 @@ def test_large_checkpoint_upload_and_download_show_byte_progress(tmp_path, monke
         assert len(got) >= 3, err
         amounts = [float(re.search(r": ([0-9.]+)/", l).group(1)) for l in got]
         assert amounts == sorted(amounts) and amounts[-1] == 21.0 and "done" in got[-1]
+
+
+def test_entry_point_prints_starting_lines_until_the_first_output(monkeypatch, capsys):
+    from b2_active_learning import cli, entry
+
+    def slow_cli():
+        time.sleep(4.5)  # stands in for library loading and connecting
+        progress.log("first line")
+        time.sleep(2.5)
+        return 0
+
+    monkeypatch.setattr(cli, "main", slow_cli)
+    monkeypatch.setattr(progress, "FIRST_LINE", __import__("threading").Event())
+    monkeypatch.setattr(entry, "FIRST_LINE", progress.FIRST_LINE)
+    assert entry.main() == 0
+    err = capsys.readouterr().err.splitlines()
+    assert [l for l in err if l.startswith("starting:")][:2] and err.index("first line") >= 2
+    assert all(l.startswith("starting:") for l in err[:err.index("first line")])
+    assert not any(l.startswith("starting:") for l in err[err.index("first line") + 1:])

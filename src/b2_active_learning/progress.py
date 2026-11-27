@@ -14,7 +14,13 @@ import time
 DEFAULT_INTERVAL = 2.0
 
 
+# Set by the first progress or log line; the console entry point prints "starting" lines
+# until then (entry.py).
+FIRST_LINE = threading.Event()
+
+
 def log(msg: str) -> None:
+    FIRST_LINE.set()
     print(msg, file=sys.stderr, flush=True)
 
 
