@@ -116,8 +116,10 @@ def ssl_transform(image_size: int) -> SimCLRTransform:
 
 # Parts of a training step that report when they run, so progress text changes several
 # times inside one slow step (a 256-image batch takes several seconds on CPU).
-STAGE_MODULES = ("backbone.layer1", "backbone.layer2", "backbone.layer3", "backbone.layer4",
-                 "projection_head")
+# The stem, each residual block of each ResNet stage (layer1.0, layer1.1, ...) and the head.
+STAGE_MODULES = ("backbone.conv1",) + tuple(
+    f"backbone.layer{i}.{j}" for i in range(1, 5) for j in range(2)) + ("projection_head",)
+_STAGE_NAMES = {"backbone.conv1": "stem"}
 
 
 def attach_stage_notes(model: nn.Module, report) -> list:
@@ -125,7 +127,7 @@ def attach_stage_notes(model: nn.Module, report) -> list:
     report("backward layer2") and so on. Returns the handles; remove them when done."""
     handles = []
     for name in STAGE_MODULES:
-        short = name.rsplit(".", 1)[-1]
+        short = _STAGE_NAMES.get(name, name.removeprefix("backbone."))
 
         def on_forward(module, inputs, output, short=short):
             report(f"forward {short}")
@@ -166,9 +168,14 @@ def train_simclr(images, cfg: TrainConfig, device: torch.device) -> SimCLRModel:
             for epoch in range(cfg.epochs):
                 total, n = 0.0, 0
                 for b, (x0, x1) in enumerate(loader):
-                    where["step"] = f"epoch {epoch + 1}/{cfg.epochs} batch {b + 1}/{len(loader)}"
+                    step = f"epoch {epoch + 1}/{cfg.epochs} batch {b + 1}/{len(loader)}"
                     x0, x1 = x0.to(device), x1.to(device)
-                    loss = criterion(model(x0), model(x1))
+                    where["step"] = f"{step} view 1"
+                    z0 = model(x0)
+                    where["step"] = f"{step} view 2"
+                    z1 = model(x1)
+                    where["step"] = step
+                    loss = criterion(z0, z1)
                     opt.zero_grad()
                     loss.backward()
                     report("optimizer step")

@@ -106,11 +106,11 @@ def test_training_progress_text_changes_inside_one_step(monkeypatch):
     monkeypatch.setattr(progress.Progress, "note", lambda self, extra: (notes.append(extra), real_note(self, extra)))
     ims = [Image.new("RGB", (32, 32), (i * 40, 0, 0)) for _ in range(2) for i in range(4)]
     net = model.train_simclr(ims, model.TrainConfig(epochs=1, batch_size=8, image_size=32), torch.device("cpu"))
-    stages = [n.split(" ", 4)[-1] for n in notes]
-    for part in ("layer1", "layer4", "projection_head"):
-        assert any(s.startswith(f"forward {part}") for s in stages), stages
-        assert any(s.startswith(f"backward {part}") for s in stages), stages
-    assert any("optimizer step" in s for s in stages)
+    for part in ("stem", "layer1.0", "layer1.1", "layer4.1", "projection_head"):
+        assert any(f"view 1 forward {part}" in n for n in notes), notes
+        assert any(f"view 2 forward {part}" in n for n in notes), notes
+        assert any(f"batch 1/1 backward {part}" in n for n in notes), notes
+    assert any("optimizer step" in n for n in notes)
     assert len(notes) >= 15  # many text changes within the single training step
     # the hooks are removed after training, so embedding does not report training stages
     for name in model.STAGE_MODULES:
