@@ -8,6 +8,7 @@ coverage report, never by selection.
 
 import csv
 import hashlib
+import json
 import os
 import random
 import re
@@ -49,27 +50,27 @@ def ensure_eurosat(cache_dir: Path, url: str = EUROSAT_URL, expected_sha256: str
         )
     part = path.with_suffix(".zip.part")
     req = urllib.request.Request(url, headers={"User-Agent": "lightly-b2-active-learning-selection"})
-    progress = Progress("download EuroSAT", expected_size // (1024 * 1024), "MiB")
-    h = hashlib.sha256()
-    size = 0
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as out:
-            last_mib = 0
-            for chunk in iter(lambda: resp.read(1 << 16), b""):
-                out.write(chunk)
-                h.update(chunk)
-                size += len(chunk)
-                mib = size // (1024 * 1024)
-                if mib > last_mib:
-                    progress.update(mib - last_mib)
-                    last_mib = mib
-    except OSError as e:
-        part.unlink(missing_ok=True)
-        raise DatasetError(f"could not download EuroSAT ({type(e).__name__}); check your network and rerun") from None
-    except BaseException:
-        part.unlink(missing_ok=True)
-        raise
-    progress.done()
+    with Progress("download EuroSAT", expected_size // (1024 * 1024), "MiB") as progress:
+        h = hashlib.sha256()
+        size = 0
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as out:
+                last_mib = 0
+                for chunk in iter(lambda: resp.read(1 << 16), b""):
+                    out.write(chunk)
+                    h.update(chunk)
+                    size += len(chunk)
+                    mib = size // (1024 * 1024)
+                    if mib > last_mib:
+                        progress.update(mib - last_mib)
+                        last_mib = mib
+        except OSError as e:
+            part.unlink(missing_ok=True)
+            raise DatasetError(f"could not download EuroSAT ({type(e).__name__}); check your network and rerun") from None
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+        progress.done()
     if size != expected_size or h.hexdigest() != expected_sha256:
         part.unlink(missing_ok=True)
         raise DatasetError("downloaded EuroSAT archive failed its size or SHA-256 check; nothing was kept")
@@ -80,13 +81,23 @@ def ensure_eurosat(cache_dir: Path, url: str = EUROSAT_URL, expected_sha256: str
 def build_balanced_pool(zip_path: Path, count: int, seed: int, out_dir: Path) -> tuple[Path, Path]:
     """Extract `count` images, balanced across classes, to out_dir/images with neutral names.
 
-    Returns (images_dir, labels_csv). Reuses a complete earlier extraction.
+    Returns (images_dir, labels_csv). Reuses an earlier extraction only when its pool.json
+    records the same count, seed and archive; otherwise rebuilds it.
     """
-    images_dir, labels_csv = out_dir / "images", out_dir / "labels.csv"
-    if labels_csv.is_file() and images_dir.is_dir():
-        return images_dir, labels_csv
     if count < 1:
-        raise DatasetError("--images must be at least 1")
+        raise ConfigError("--images must be at least 1")
+    images_dir, labels_csv, meta_path = out_dir / "images", out_dir / "labels.csv", out_dir / "pool.json"
+    meta = {"count": count, "seed": seed, "archive_sha256": EUROSAT_SHA256}
+    if out_dir.exists():
+        try:
+            if json.loads(meta_path.read_text()) == meta and labels_csv.is_file() and images_dir.is_dir():
+                return images_dir, labels_csv
+        except (OSError, ValueError):
+            pass
+        ours = meta_path.is_file() or labels_csv.is_file() or not any(out_dir.iterdir())
+        if not ours:
+            raise ConfigError(f"--out {out_dir.name} exists and is not a pool made by prepare-eurosat; "
+                              "choose a new folder")
     try:
         zf = zipfile.ZipFile(zip_path)
     except zipfile.BadZipFile:
@@ -114,18 +125,19 @@ def build_balanced_pool(zip_path: Path, count: int, seed: int, out_dir: Path) ->
         tmp = out_dir.with_name(out_dir.name + ".tmp")
         shutil.rmtree(tmp, ignore_errors=True)
         (tmp / "images").mkdir(parents=True)
-        progress = Progress("prepare pool", len(picked), "images")
-        rows = []
-        for i, (info, label) in enumerate(picked):
-            name = f"tile-{i:05d}.jpg"  # our own name: archive paths never reach the filesystem
-            (tmp / "images" / name).write_bytes(zf.read(info))
-            rows.append((name, label))
-            progress.update()
-        progress.done()
+        with Progress("prepare pool", len(picked), "images") as progress:
+            rows = []
+            for i, (info, label) in enumerate(picked):
+                name = f"tile-{i:05d}.jpg"  # our own name: archive paths never reach the filesystem
+                (tmp / "images" / name).write_bytes(zf.read(info))
+                rows.append((name, label))
+                progress.update()
+            progress.done()
     with open(tmp / "labels.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["name", "label"])
         w.writerows(rows)
+    (tmp / "pool.json").write_text(json.dumps(meta, sort_keys=True) + "\n")
     shutil.rmtree(out_dir, ignore_errors=True)
     os.replace(tmp, out_dir)
     return images_dir, labels_csv

@@ -8,11 +8,14 @@ import time
 
 
 class _Body:
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, delay: float = 0.0):
         self._f = io.BytesIO(data)
+        self._delay = delay
 
-    def read(self):
-        return self._f.read()
+    def read(self, size=-1):
+        if self._delay and size and size > 0:
+            time.sleep(self._delay)
+        return self._f.read(size)
 
 
 class _Paginator:
@@ -36,6 +39,7 @@ class FakeS3:
         self.calls: list[str] = []
         self.fail_put_on = None  # substring: put_object raises KeyboardInterrupt for matching keys
         self.put_delay = 0.0
+        self.chunk_delay = 0.0  # seconds per MiB of a streamed upload body
         self.on_put = None  # callback(number of puts so far), runs in the worker thread
         self._ids = itertools.count(1)
         self.put_count = 0
@@ -59,6 +63,13 @@ class FakeS3:
         self.calls.append("put_object")
         if self.fail_put_on and self.fail_put_on in Key:
             raise KeyboardInterrupt
+        if hasattr(Body, "read"):  # a streamed body: read it the way an HTTP client sends it
+            parts = []
+            for part in iter(lambda: Body.read(1 << 20), b""):
+                parts.append(part)
+                if self.chunk_delay:
+                    time.sleep(self.chunk_delay)
+            Body = b"".join(parts)
         if self.put_delay:
             time.sleep(self.put_delay)
         with self._lock:
@@ -82,7 +93,7 @@ class FakeS3:
             from botocore.exceptions import ClientError
             raise ClientError({"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}},
                               "GetObject")
-        return {"Body": _Body(body)}
+        return {"Body": _Body(body, self.chunk_delay), "ContentLength": len(body)}
 
     def list_objects_v2(self, Bucket, Prefix="", MaxKeys=1000):
         self.calls.append("list_objects_v2")

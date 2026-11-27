@@ -1,8 +1,16 @@
-"""Plain progress lines on stderr, at most every `interval` seconds, so nothing looks hung."""
+"""Plain progress lines on stderr, at least every `interval` seconds, so nothing looks hung.
+
+A background heartbeat repeats the latest line (with a fresh elapsed time) whenever
+no update printed for `interval` seconds, for example inside one slow training batch
+on CPU or a large single-object transfer. Use it as a context manager so the
+heartbeat stops when the stage ends, also on errors and Ctrl-C.
+"""
 
 import sys
 import threading
 import time
+
+DEFAULT_INTERVAL = 2.0
 
 
 def log(msg: str) -> None:
@@ -10,41 +18,87 @@ def log(msg: str) -> None:
 
 
 class Progress:
-    def __init__(self, label: str, total: int | None, unit: str = "", interval: float = 2.0):
+    def __init__(self, label: str, total: int | None, unit: str = "", interval: float | None = None,
+                 scale: float = 1.0):
         self.label = label
         self.total = total
         self.unit = unit
-        self.interval = interval
+        self.scale = scale  # display count/scale, e.g. bytes shown as MB
+        self.interval = DEFAULT_INTERVAL if interval is None else interval
         self.count = 0
+        self.extra = ""
         self.start = time.monotonic()
-        self._last = 0.0
+        self._last = self.start
         self._lock = threading.Lock()
-        log(f"{label}: starting ({total} {unit})".rstrip() if total is not None else f"{label}: starting")
+        self._stop = threading.Event()
+        shown = self._fmt(total) if total is not None else None
+        log(f"{label}: starting ({shown} {unit})".rstrip() if shown is not None else f"{label}: starting")
+        self._ticker = threading.Thread(target=self._heartbeat, daemon=True)
+        self._ticker.start()
+
+    def _fmt(self, n) -> str:
+        return f"{n / self.scale:.1f}" if self.scale != 1.0 else str(n)
 
     def _line(self, extra: str) -> str:
         elapsed = time.monotonic() - self.start
         if self.total:
             pct = 100.0 * self.count / self.total
-            body = f"{self.count}/{self.total} {self.unit} ({pct:.0f}%)"
+            body = f"{self._fmt(self.count)}/{self._fmt(self.total)} {self.unit} ({pct:.0f}%)"
         else:
-            body = f"{self.count} {self.unit}"
+            body = f"{self._fmt(self.count)} {self.unit}"
         return f"{self.label}: {body.strip()}{(' ' + extra) if extra else ''} [{elapsed:.0f}s]"
+
+    def _emit_if_due(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if force or now - self._last >= self.interval:
+            self._last = now
+            log(self._line(self.extra))
+
+    def _heartbeat(self) -> None:
+        tick = min(0.25, self.interval / 4)
+        while not self._stop.wait(tick):
+            with self._lock:
+                self._emit_if_due()
 
     def update(self, n: int = 1, extra: str = "") -> None:
         with self._lock:
             self.count += n
-            now = time.monotonic()
-            if now - self._last >= self.interval:
-                self._last = now
-                log(self._line(extra))
+            if extra:
+                self.extra = extra
+            self._emit_if_due()
+
+    def set(self, count: int, extra: str = "") -> None:
+        """Set the absolute count (used for byte transfers)."""
+        with self._lock:
+            self.count = count
+            if extra:
+                self.extra = extra
+            self._emit_if_due()
 
     def note(self, extra: str) -> None:
-        """Report without advancing (used for per-batch training lines)."""
+        """Update the detail text without advancing (used for per-batch training lines)."""
         with self._lock:
-            now = time.monotonic()
-            if now - self._last >= self.interval:
-                self._last = now
-                log(self._line(extra))
+            self.extra = extra
+            self._emit_if_due()
+
+    def close(self) -> None:
+        """Stop the heartbeat without a final line."""
+        self._stop.set()
+        if self._ticker is not threading.current_thread():
+            self._ticker.join(timeout=1)
 
     def done(self, extra: str = "") -> None:
-        log(self._line(("done " + extra).strip()))
+        self.close()
+        with self._lock:
+            log(self._line(("done " + extra).strip()))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            if not self._stop.is_set():
+                self.done()
+        else:
+            self.close()
+        return False

@@ -67,6 +67,10 @@ def test_full_flow_two_rounds_then_exact_cleanup(tmp_path, store):
     assert res["versions_left"] == res["markers_left"] == res["objects_left"] == 0
     # every version is gone, no delete markers, and the unrelated object is untouched
     assert [(v["Key"], v["marker"]) for v in s3.versions] == [("unrelated/keep-me.txt", False)]
+    # a repeat cleanup deletes nothing and says the versions were already gone
+    again = pipeline.cleanup(store, store.ledger)
+    assert again["deleted"] == 0 and again["already_gone"] == res["deleted"]
+    assert "0 object versions" in pipeline.format_cleanup(again)
 
 
 def test_interrupted_embed_leaves_no_index_and_rerun_works(tmp_path, store):
@@ -113,6 +117,7 @@ def test_cleanup_outside_a_run_prefix_never_sweeps(tmp_path):
     store = B2Store(s3, "bucket", "", Ledger(tmp_path / "l.jsonl"))
     store.put("pool/demo/ours.png", b"ours")
     store.ledger.record({"event": "intent", "key": "pool/demo/cut.png"})
+    s3.seed("pool/demo/cut.png", b"written, but the response never arrived")
     res = pipeline.cleanup(store, store.ledger)
     assert res["remaining"] == 0 and res["plain_deletes"] == 1
     assert s3.objects == {"pool/demo/other.png": b"not ours"}

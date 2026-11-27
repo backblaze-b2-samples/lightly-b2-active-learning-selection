@@ -27,7 +27,7 @@ from . import dataset, images, model, selection, shards
 from .errors import ConfigError, PoolError, PrefixInUseError, VerificationError
 from .parallel import run_parallel
 from .progress import Progress, log
-from .storage import B2Store, Ledger, sha256_hex
+from .storage import USER_AGENT_EXTRA, B2Store, Ledger, sha256_hex
 
 REPO = "lightly-b2-active-learning-selection"
 RUN_ROOT = f"create-sample/{REPO}/"
@@ -88,16 +88,16 @@ def upload_pool(store: B2Store, source: Path, collection: str, workers: int = 32
                    if p.is_file() and not p.is_symlink() and images.is_image_key(p.name))
     if not files:
         raise PoolError("no image files found under --source")
-    progress = Progress("upload pool", len(files), "images")
-    base = pool_prefix(collection)
+    with Progress("upload pool", len(files), "images") as progress:
+        base = pool_prefix(collection)
 
-    def one(p: Path):
-        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-        store.put(base + p.relative_to(source).as_posix(), p.read_bytes(), ctype)
-        progress.update()
+        def one(p: Path):
+            ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+            store.put(base + p.relative_to(source).as_posix(), p.read_bytes(), ctype)
+            progress.update()
 
-    run_parallel(one, files, workers)
-    progress.done()
+        run_parallel(one, files, workers)
+        progress.done()
     return len(files)
 
 
@@ -113,15 +113,15 @@ def load_pool(store: B2Store, collection: str, image_size: int, workers: int = 3
     for k in too_big:
         log(f"skip {k[len(base):]}: larger than {images.MAX_IMAGE_BYTES // (1024 * 1024)} MiB")
     listing = [(k, s) for k, s in listing if s <= images.MAX_IMAGE_BYTES]
-    progress = Progress("download pool", len(listing), "images")
+    with Progress("download pool", len(listing), "images") as progress:
 
-    def fetch(rel: str) -> bytes:
-        data = store.get(rel)
-        progress.update()
-        return data
+        def fetch(rel: str) -> bytes:
+            data = store.get(rel)
+            progress.update()
+            return data
 
-    blobs = run_parallel(fetch, [k for k, _ in listing], workers)
-    progress.done()
+        blobs = run_parallel(fetch, [k for k, _ in listing], workers)
+        progress.done()
     names, keys, shas, ims = [], [], [], []
     for (rel, _), data in zip(listing, blobs):
         name = rel[len(base):]
@@ -155,15 +155,15 @@ def embed_collection(store: B2Store, collection: str, model_name: str, cfg: mode
         ckpt = store.put(base + "checkpoint.pt", model.checkpoint_bytes(net, cfg, model_name))
     emb = model.embed_images(net, ims, device, cfg.image_size)
     shard_list = []
-    progress = Progress("write shards", (len(names) + shard_rows - 1) // shard_rows, "shards")
-    for n, i in enumerate(range(0, len(names), shard_rows)):
-        data = shards.embeddings_to_parquet(names[i:i + shard_rows], keys[i:i + shard_rows],
-                                            shas[i:i + shard_rows], emb[i:i + shard_rows])
-        entry = store.put(f"{base}shard-{n:05d}.parquet", data, "application/vnd.apache.parquet")
-        shard_list.append({"key": entry["key"], "rows": min(shard_rows, len(names) - i),
-                           "size": entry["size"], "sha256": entry["sha256"]})
-        progress.update()
-    progress.done()
+    with Progress("write shards", (len(names) + shard_rows - 1) // shard_rows, "shards") as progress:
+        for n, i in enumerate(range(0, len(names), shard_rows)):
+            data = shards.embeddings_to_parquet(names[i:i + shard_rows], keys[i:i + shard_rows],
+                                                shas[i:i + shard_rows], emb[i:i + shard_rows])
+            entry = store.put(f"{base}shard-{n:05d}.parquet", data, "application/vnd.apache.parquet")
+            shard_list.append({"key": entry["key"], "rows": min(shard_rows, len(names) - i),
+                               "size": entry["size"], "sha256": entry["sha256"]})
+            progress.update()
+        progress.done()
     index = {
         "collection": collection,
         "model": model_name,
@@ -331,18 +331,18 @@ def verify_ledger(store: B2Store, ledger: Ledger, workers: int = 16) -> list[dic
     written = ledger.written()
     if not written:
         raise PoolError("the run ledger records no writes")
-    progress = Progress("read back", len(written), "objects")
+    with Progress("read back", len(written), "objects") as progress:
 
-    def check(item):
-        key, e = item
-        data = store.get_full(key, e.get("version_id"))
-        got = sha256_hex(data)
-        progress.update()
-        return {"key": store.rel(key), "size": len(data), "sha256": got,
-                "match": len(data) == e["size"] and got == e["sha256"]}
+        def check(item):
+            key, e = item
+            data = store.get_full(key, e.get("version_id"))
+            got = sha256_hex(data)
+            progress.update()
+            return {"key": store.rel(key), "size": len(data), "sha256": got,
+                    "match": len(data) == e["size"] and got == e["sha256"]}
 
-    out = run_parallel(check, sorted(written.items()), workers)
-    progress.done()
+        out = run_parallel(check, sorted(written.items()), workers)
+        progress.done()
     bad = [r["key"] for r in out if not r["match"]]
     if bad:
         raise VerificationError(f"{len(bad)} object(s) differ from what the run wrote, first: {bad[0]}")
@@ -352,23 +352,24 @@ def verify_ledger(store: B2Store, ledger: Ledger, workers: int = 16) -> list[dic
 def verify_manifest_links(store: B2Store, collection: str, round_name: str) -> int:
     """GET every presigned link in the manifest; the bytes must equal the stored object."""
     manifest = json.loads(store.get(sel_prefix(collection, round_name) + "manifest.json"))
-    progress = Progress("check links", len(manifest["items"]), "links")
+    with Progress("check links", len(manifest["items"]), "links") as progress:
 
-    def check(item):
-        try:
-            with urllib.request.urlopen(item["url"], timeout=30) as resp:
-                body = resp.read()
-        except urllib.error.HTTPError as e:
-            raise VerificationError(f"manifest link for rank {item['rank']} returned HTTP {e.code}") from None
-        except OSError:
-            raise VerificationError(f"manifest link for rank {item['rank']} could not be fetched") from None
-        stored = store.get_full(item["key"])
-        if body != stored or sha256_hex(body) != item["sha256"]:
-            raise VerificationError(f"manifest link for rank {item['rank']} returned different bytes")
-        progress.update()
+        def check(item):
+            try:
+                req = urllib.request.Request(item["url"], headers={"User-Agent": USER_AGENT_EXTRA})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    body = resp.read()
+            except urllib.error.HTTPError as e:
+                raise VerificationError(f"manifest link for rank {item['rank']} returned HTTP {e.code}") from None
+            except OSError:
+                raise VerificationError(f"manifest link for rank {item['rank']} could not be fetched") from None
+            stored = store.get_full(item["key"])
+            if body != stored or sha256_hex(body) != item["sha256"]:
+                raise VerificationError(f"manifest link for rank {item['rank']} returned different bytes")
+            progress.update()
 
-    run_parallel(check, manifest["items"], 8)
-    progress.done()
+        run_parallel(check, manifest["items"], 8)
+        progress.done()
     return len(manifest["items"])
 
 
@@ -389,27 +390,35 @@ def cleanup(store: B2Store, ledger: Ledger) -> dict:
         else:
             pairs.append((k, None))
     pairs = list(dict.fromkeys(pairs))
-    store.delete_versions(pairs)
-    out = {"deleted": len(pairs), "plain_deletes": sum(1 for _, v in pairs if not v)}
-    if run_scoped:
-        versions, markers = store.list_versions_full(store.prefix)
-        out.update(versions_left=len(versions), markers_left=len(markers),
-                   objects_left=len(store.list("")))
-        out["remaining"] = len(versions)
-    else:
-        parents = sorted({k.rsplit("/", 1)[0] + "/" for k, _ in pairs if "/" in k})
-        listed_versions, listed_keys = set(), set()
-        for parent in parents:
+
+    def present():
+        """(versions, current keys, delete markers) that exist now where this run wrote."""
+        if run_scoped:
+            versions, markers = store.list_versions_full(store.prefix)
+            return set(versions), {k for k, _ in store.list_full(store.prefix)}, markers
+        versions, current = set(), set()
+        for parent in sorted({k.rsplit("/", 1)[0] + "/" for k, _ in pairs if "/" in k}):
             found, _ = store.list_versions_full(parent)
-            listed_versions |= set(found)
-            listed_keys |= {k for k, _ in store.list_full(parent)}
-        out["remaining"] = sum(1 for k, v in pairs
-                               if ((k, v) in listed_versions if v else k in listed_keys))
+            versions |= set(found)
+            current |= {k for k, _ in store.list_full(parent)}
+        return versions, current, []
+
+    versions, current, _ = present()
+    exists = [(k, v) for k, v in pairs if ((k, v) in versions if v else k in current)]
+    store.delete_versions(exists)
+    out = {"recorded": len(pairs), "deleted": len(exists), "already_gone": len(pairs) - len(exists),
+           "plain_deletes": sum(1 for _, v in exists if not v)}
+    versions, current, markers = present()
+    if run_scoped:
+        out.update(versions_left=len(versions), markers_left=len(markers), objects_left=len(current))
+    out["remaining"] = sum(1 for k, v in pairs if ((k, v) in versions if v else k in current))
     return out
 
 
 def format_cleanup(res: dict) -> str:
     msg = f"cleanup: deleted {res['deleted']} object versions this run wrote"
+    if res.get("already_gone"):
+        msg += f" ({res['already_gone']} of the {res['recorded']} recorded were already gone)"
     if "versions_left" in res:
         msg += (f"; left under the run prefix: {res['versions_left']} versions, "
                 f"{res['markers_left']} delete markers, {res['objects_left']} objects")
@@ -424,7 +433,7 @@ def format_cleanup(res: dict) -> str:
 
 def run_demo(store: B2Store, workdir: Path, nonce: str, n_images: int, budget: int,
              cfg: model.TrainConfig, device, keep: bool, expires: int = DEFAULT_EXPIRES,
-             trials: int = 1000) -> dict:
+             trials: int = 1000, keep_note: str | None = None) -> dict:
     """The whole flow on EuroSAT under the run prefix; cleans up unless keep."""
     run_dir = workdir / "runs" / nonce
     if run_dir.exists() or store.any_object():
@@ -454,7 +463,8 @@ def run_demo(store: B2Store, workdir: Path, nonce: str, n_images: int, budget: i
         return report
     finally:
         if keep:
-            log(f"keep: objects stay under the run prefix; remove them with: make cleanup NONCE={nonce}")
+            log(keep_note or f"keep: objects stay under the run prefix; remove them with: "
+                f"make cleanup NONCE={nonce}")
         else:
             try:
                 log(format_cleanup(cleanup(store, ledger)))

@@ -59,7 +59,10 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
 - Parallel B2 work goes through `parallel.run_parallel`: on Ctrl-C or an error it cancels
   queued work and waits for requests in flight, so cleanup never races a worker.
 - Operations that take noticeable time (download, upload, training, embedding, read-back)
-  print progress to stderr every 2 seconds (`progress.Progress`).
+  print progress to stderr at least every 2 seconds: `progress.Progress` has a heartbeat
+  thread for slow single steps, is used as a context manager so the heartbeat stops on errors,
+  and objects of 8 MB or more (the checkpoint) show byte progress (`storage._CountingBody`,
+  `storage._read_body`).
 - Expected failures raise an `errors.SampleError` subclass; the CLI prints one line and exits
   with its code: 2 usage, 3 configuration, 4 B2 access, 5 missing or empty pool or embeddings,
   6 dataset download or checksum, 7 device, 8 nonce already used, 9 unsafe checkpoint,

@@ -1,0 +1,72 @@
+"""Progress keeps printing during long single steps: a slow batch, a large object transfer (offline)."""
+
+import re
+import time
+
+import numpy as np
+import torch
+from fakes import FakeS3
+from PIL import Image
+
+from b2_active_learning import model, pipeline, progress
+from b2_active_learning.storage import B2Store, Ledger
+
+
+def lines(err: str, label: str) -> list[str]:
+    return [l for l in err.splitlines() if l.startswith(label + ":") and "starting" not in l]
+
+
+def test_heartbeat_repeats_the_line_while_nothing_advances_and_stops_after(capsys):
+    with progress.Progress("slow stage", 3, "steps", interval=0.1) as p:
+        p.note("step 1 of 3 running")
+        time.sleep(0.65)
+        p.done()
+    during = lines(capsys.readouterr().err, "slow stage")
+    assert len(during) >= 4 and all("step 1 of 3 running" in l for l in during[:-1])
+    time.sleep(0.3)
+    assert lines(capsys.readouterr().err, "slow stage") == []  # heartbeat stopped
+
+
+def test_heartbeat_stops_when_the_stage_fails(capsys):
+    try:
+        with progress.Progress("failing stage", 1, "", interval=0.05):
+            raise RuntimeError("boom")
+    except RuntimeError:
+        pass
+    capsys.readouterr()
+    time.sleep(0.3)
+    assert capsys.readouterr().err == ""
+
+
+class _SlowModel(torch.nn.Module):
+    """Stands in for one slow forward pass (a big batch on CPU)."""
+
+    def forward(self, x):
+        time.sleep(0.1)
+        return torch.zeros(len(x), model.EMBEDDING_DIM)
+
+
+def test_slow_embedding_batch_still_prints_every_interval(monkeypatch, capsys):
+    monkeypatch.setattr(progress, "DEFAULT_INTERVAL", 0.15)
+    ims = [Image.new("RGB", (16, 16)) for _ in range(4)]
+    out = model.embed_images(_SlowModel(), ims, torch.device("cpu"), 16)  # 8 views x 0.1 s, one chunk
+    assert out.shape == (4, model.EMBEDDING_DIM)
+    embed_lines = lines(capsys.readouterr().err, "embed")
+    assert len(embed_lines) >= 4  # heartbeats inside the single 0.8 s chunk, then done
+
+
+def test_large_checkpoint_upload_and_download_show_byte_progress(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(progress, "DEFAULT_INTERVAL", 0.1)
+    s3 = FakeS3()
+    s3.chunk_delay = 0.03  # per MiB, so 20 MiB takes about 0.6 s each way
+    store = B2Store(s3, "bucket", pipeline.run_prefix("progress-test"), Ledger(tmp_path / "l.jsonl"))
+    data = np.random.default_rng(0).bytes(20 * 1024 * 1024)
+    key = "embeddings/demo/simclr-resnet18/checkpoint.pt"
+    store.put(key, data)
+    assert store.get(key) == data
+    err = capsys.readouterr().err
+    for label in (f"upload {key}", f"download {key}"):
+        got = lines(err, label)
+        assert len(got) >= 3, err
+        amounts = [float(re.search(r": ([0-9.]+)/", l).group(1)) for l in got]
+        assert amounts == sorted(amounts) and amounts[-1] == 21.0 and "done" in got[-1]

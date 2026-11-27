@@ -33,7 +33,9 @@ def test_flow_against_real_b2(request):
     device = model.pick_device(request.config.getoption("--device"))
     train = model.TrainConfig(epochs=pipeline.TEST_EPOCHS, batch_size=pipeline.TEST_BATCH, seed=0)
     try:
-        report = pipeline.run_demo(store, WORKDIR, nonce, IMAGES, BUDGET, train, device, keep=True)
+        report = pipeline.run_demo(
+            store, WORKDIR, nonce, IMAGES, BUDGET, train, device, keep=True,
+            keep_note="test: objects stay for the checks below; the test deletes them when it ends")
         print(f"\nnonce {nonce}\n" + pipeline.format_report(report))
 
         listed = dict(store.list(""))

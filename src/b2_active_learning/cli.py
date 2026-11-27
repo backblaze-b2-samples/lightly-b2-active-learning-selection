@@ -47,9 +47,12 @@ def _expires(value: str) -> int:
 
 
 def cmd_prepare(args):
+    if args.images < 1:
+        raise ConfigError("--images must be at least 1")
     archive = dataset.ensure_eurosat(WORKDIR / "datasets")
     images_dir, labels = dataset.build_balanced_pool(archive, args.images, args.seed, Path(args.out))
-    log(f"prepare: {args.images} images in {images_dir}, check-set labels in {labels}")
+    n = len(dataset.read_labels(labels))
+    log(f"prepare: {n} images (seed {args.seed}) in {images_dir}, check-set labels in {labels}")
 
 
 def cmd_upload(args):

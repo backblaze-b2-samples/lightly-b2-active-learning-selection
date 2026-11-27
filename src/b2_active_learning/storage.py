@@ -9,6 +9,7 @@ exactly those object versions and nothing else.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import threading
 from contextlib import contextmanager
@@ -25,8 +26,11 @@ from botocore.exceptions import (
 
 from .config import B2Config
 from .errors import B2AccessError, ConfigError, PoolError
+from .progress import Progress
 
 USER_AGENT_EXTRA = "b2ai-lightly-active-learning-selection"
+# Single objects at least this large (the model checkpoint) show byte progress while they move.
+LARGE_OBJECT_BYTES = 8 * 1024 * 1024
 # SigV4 presigned URLs are valid for at most 7 days.
 MAX_PRESIGN_SECONDS = 7 * 24 * 3600
 
@@ -99,6 +103,34 @@ def b2_errors(action: str, rel_key: str | None = None):
         raise ConfigError(f"{action}: no B2 credentials configured") from None
     except BotoCoreError as e:
         raise B2AccessError(f"{action}: B2 request failed ({type(e).__name__}){where}") from None
+
+
+class _CountingBody(io.BytesIO):
+    """Request body that reports how far the HTTP client has read it (bytes sent)."""
+
+    def __init__(self, data: bytes, progress: Progress):
+        super().__init__(data)
+        self._progress = progress
+
+    def read(self, size=-1):
+        chunk = super().read(size)
+        self._progress.set(self.tell())
+        return chunk
+
+
+def _read_body(resp, rel: str) -> bytes:
+    """Read a get_object body, with byte progress for large objects."""
+    body, length = resp["Body"], int(resp.get("ContentLength") or 0)
+    if length < LARGE_OBJECT_BYTES:
+        return body.read()
+    chunks, got = [], 0
+    with Progress(f"download {rel}", length, "MB", scale=1e6) as progress:
+        for chunk in iter(lambda: body.read(1 << 20), b""):
+            chunks.append(chunk)
+            got += len(chunk)
+            progress.set(got)
+        progress.done()
+    return b"".join(chunks)
 
 
 class Ledger:
@@ -189,8 +221,16 @@ class B2Store:
         if self.ledger:
             self.ledger.record({"event": "intent", "key": target})
         with b2_errors("upload", rel):
-            resp = self.client.put_object(Bucket=self.bucket, Key=target, Body=data,
-                                          ContentType=content_type)
+            if len(data) >= LARGE_OBJECT_BYTES:
+                with Progress(f"upload {rel}", len(data), "MB", scale=1e6) as progress:
+                    resp = self.client.put_object(Bucket=self.bucket, Key=target,
+                                                  Body=_CountingBody(data, progress),
+                                                  ContentType=content_type)
+                    progress.set(len(data))
+                    progress.done()
+            else:
+                resp = self.client.put_object(Bucket=self.bucket, Key=target, Body=data,
+                                              ContentType=content_type)
         entry = {"event": "put", "key": target, "size": len(data), "sha256": sha256_hex(data),
                  "version_id": resp.get("VersionId")}
         if self.ledger:
@@ -204,13 +244,13 @@ class B2Store:
     def get(self, rel: str) -> bytes:
         with b2_errors("download", rel):
             resp = self.client.get_object(Bucket=self.bucket, Key=self.full(rel))
-            return resp["Body"].read()
+            return _read_body(resp, rel)
 
     def get_full(self, full_key: str, version_id: str | None = None) -> bytes:
         extra = {"VersionId": version_id} if version_id else {}
         with b2_errors("download", self.rel(full_key)):
             resp = self.client.get_object(Bucket=self.bucket, Key=full_key, **extra)
-            return resp["Body"].read()
+            return _read_body(resp, self.rel(full_key))
 
     def list(self, rel_prefix: str = "") -> list[tuple[str, int]]:
         """(key relative to the store prefix, size) for every object under rel_prefix."""

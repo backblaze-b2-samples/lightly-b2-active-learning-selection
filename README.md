@@ -37,7 +37,8 @@ images). `make test-offline` needs no credentials.
 Timings measured on an Apple M4 Max: `make test` takes about 1.5 minutes on MPS and about
 11 minutes with `DEVICE=cpu` (9.6 of them training); `make demo` takes about 6 to 7 minutes on
 MPS. On CPU the demo's training step alone is estimated at about 37 minutes (2 epochs measured,
-times 15); a slower CPU takes longer.
+times 15); a slower CPU takes longer. The first `make test` or `make demo` also downloads EuroSAT
+once (about 95 MB; 2 to 4 minutes on our connections), with progress.
 
 ## Expected output
 
@@ -86,7 +87,8 @@ by a class or so (training on MPS, CUDA and CPU is not bit-identical).
 
 `make demo` and `make test` delete exactly the object versions they wrote, using the run's local
 ledger (`.local/runs/<nonce>/ledger.jsonl`), then list the run prefix and print how many
-versions, delete markers and objects are left (0, 0, 0). B2 keeps every version of an object, so
+versions, delete markers and objects are left (0, 0, 0). A repeated cleanup deletes nothing and
+says the recorded versions were already gone. B2 keeps every version of an object, so
 a plain delete would only hide it: the ledger records the `VersionId` each upload returns
 (including earlier versions of keys a run overwrote), and cleanup deletes exactly those versions.
 If B2 ever returned no `VersionId`, that key gets a plain delete and the cleanup line says so.
@@ -123,7 +125,9 @@ The next round (`--round round-002`) never re-selects images chosen in earlier r
 earlier means a round name that sorts before it (`round-001` before `round-002`); selecting or
 reporting `round-001` again after `round-002` exists gives the same baseline as before. After new
 frames land in the pool, `embed --reuse-checkpoint` embeds them with the stored model instead of
-training again. Run any command with `--help` for its options (`--device`, `--epochs`,
+training again. For pools of a few hundred images, raise `--epochs` (the 200-image test uses
+`--epochs 100 --batch-size 64`): with the default 30 epochs, one 200-image pool covered 6 classes
+against a random mean of 6.6. Run any command with `--help` for its options (`--device`, `--epochs`,
 `--expires` for link lifetime, `--pca-dims`).
 
 ## How it works
