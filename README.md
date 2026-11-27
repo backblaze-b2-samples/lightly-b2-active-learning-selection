@@ -34,38 +34,42 @@ wrote, prints the report, and deletes what it wrote. Everything goes under
 `make test` runs the offline unit tests plus a smaller end-to-end test against your bucket (200
 images). `make test-offline` needs no credentials.
 
-Timings measured on an Apple M4 Max: `make test` takes about 1.5 minutes on MPS and
-about 11 minutes (9.6 of them training) with `DEVICE=cpu`; `make demo` takes about 6 minutes on MPS. On CPU the demo's
-training step alone is estimated at about 37 minutes (measured per epoch, times 30 epochs); a
-slower CPU takes longer.
+Timings measured on an Apple M4 Max: `make test` takes about 1.5 minutes on MPS and about
+11 minutes with `DEVICE=cpu` (9.6 of them training); `make demo` takes about 6 to 7 minutes on
+MPS. On CPU the demo's training step alone is estimated at about 37 minutes (2 epochs measured,
+times 15); a slower CPU takes longer.
 
 ## Expected output
 
-From `make demo` on an Apple M4 Max (MPS), about 6 minutes end to end (the first run also
+From `make demo` on an Apple M4 Max (MPS), about 6 to 7 minutes end to end (the first run also
 downloads EuroSAT). Progress lines repeat every 2 seconds; most are trimmed here.
 
 ```text
-run: nonce 20261127T135722Z-21c9-b2, 3000 EuroSAT images, budget 10, device mps
+run: nonce 20261127T135722Z-21c9-b12, 3000 EuroSAT images, budget 10, device mps
 upload pool: starting (3000 images)
 upload pool: 1/3000 images (0%) [1s]
-upload pool: 3000/3000 images (100%) done [93s]
+upload pool: 3000/3000 images (100%) done [97s]
 download pool: starting (3000 images)
 download pool: 1/3000 images (0%) [0s]
-download pool: 3000/3000 images (100%) done [51s]
+download pool: 3000/3000 images (100%) done [25s]
 train: SimCLR from scratch on 3000 images, device mps
 train SimCLR: starting (30 epochs)
 train SimCLR: 0/30 epochs (0%) epoch 1/30 batch 1/11 loss 6.2390 [1s]
-train SimCLR: 14/30 epochs (47%) epoch 15/30 batch 11/11 loss 5.4885 [67s]
-train SimCLR: 29/30 epochs (97%) epoch 30/30 batch 8/11 loss 5.2607 [139s]
-train SimCLR: 30/30 epochs (100%) done [141s]
-embed: 3000/3000 images (100%) done [4s]
-write shards: 3/3 shards (100%) done [1s]
+train SimCLR: 15/30 epochs (50%) epoch 16/30 batch 6/11 loss 5.4625 [73s]
+train SimCLR: 29/30 epochs (97%) epoch 30/30 batch 9/11 loss 5.2589 [146s]
+train SimCLR: 30/30 epochs (100%) done [147s]
+embed: 256/3000 images (9%) [0s]
+embed: 3000/3000 images (100%) done [6s]
+write shards: 1/3 shards (33%) [2s]
+write shards: 3/3 shards (100%) done [3s]
 embed: 3000 embeddings in 3 shard(s)
 select: 10 of 3000 candidate images (0 already selected in earlier rounds)
+check links: 1/10 links (10%) [1s]
 check links: 10/10 links (100%) done [2s]
-read back: 3008/3008 objects (100%) done [57s]
+read back: 1/3008 objects (0%) [0s]
+read back: 3008/3008 objects (100%) done [62s]
 verify: 3008 objects read back, bytes and SHA-256 match; 10 manifest links resolve
-cleanup: deleted 3008 keys this run wrote; 0 remain
+cleanup: deleted 3008 object versions this run wrote; left under the run prefix: 0 versions, 0 delete markers, 0 objects
 selection report: collection eurosat, round round-001, model simclr-resnet18
   pool size:               3000 images (3000 not selected in earlier rounds)
   subset size:             10 images
