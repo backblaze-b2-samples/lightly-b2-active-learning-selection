@@ -62,7 +62,7 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
 - Operations that take noticeable time (download, upload, training, embedding, read-back)
   print progress to stderr at least every 2 seconds: `progress.Progress` has a heartbeat
   thread for slow single steps, is used as a context manager so the heartbeat stops on errors,
-  and objects of 8 MB or more (the checkpoint) show byte progress (`storage._CountingBody`,
+  and objects of 512 KiB or more (the checkpoint, embedding shards) show byte progress (`storage._CountingBody`,
   `storage._read_body`). Inside one slow step the text still changes: training reports the
   forward and backward pass per ResNet stage (`model.attach_stage_notes`), and embedding counts
   image views after every one of the 8 views (64-image batches on CPU).

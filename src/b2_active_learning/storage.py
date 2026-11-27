@@ -34,8 +34,9 @@ from .errors import B2AccessError, ConfigError, PoolError
 from .progress import Progress
 
 USER_AGENT_EXTRA = "b2ai-lightly-active-learning-selection"
-# Single objects at least this large (the model checkpoint) show byte progress while they move.
-LARGE_OBJECT_BYTES = 8 * 1024 * 1024
+# Single objects at least this large (the model checkpoint, embedding shards) show byte
+# progress while they move; on a slow link even a shard takes several seconds.
+LARGE_OBJECT_BYTES = 512 * 1024
 # A download whose body is cut off mid-transfer is requested again, up to this many times in all.
 READ_ATTEMPTS = 3
 _BODY_ERRORS = (IncompleteReadError, ReadTimeoutError, ResponseStreamingError, ConnectionClosedError)
