@@ -26,7 +26,7 @@ import numpy as np
 from . import dataset, images, model, selection, shards
 from .errors import ConfigError, PoolError, PrefixInUseError, VerificationError
 from .parallel import run_parallel
-from .progress import Progress, log, staged, startup_step
+from .progress import Progress, log, stage_note, staged, startup_step
 from .storage import USER_AGENT_EXTRA, B2Store, Ledger, sha256_hex
 
 REPO = "lightly-b2-active-learning-selection"
@@ -192,6 +192,7 @@ def embed_collection(store: B2Store, collection: str, model_name: str, cfg: mode
 def read_embeddings(store: B2Store, collection: str, model_name: str):
     """(names, keys, sha256s, embeddings) from the shards listed in index.json, SHA-256 checked."""
     base = emb_prefix(collection, model_name)
+    stage_note("reading the embedding index")
     try:
         index = json.loads(store.get(base + "index.json"))
     except PoolError:
@@ -199,7 +200,8 @@ def read_embeddings(store: B2Store, collection: str, model_name: str):
             f"no embeddings for collection {collection!r} and model {model_name!r}: run 'embed' first"
         ) from None
     names, keys, shas, embs = [], [], [], []
-    for s in index["shards"]:
+    for n, s in enumerate(index["shards"], 1):
+        stage_note(f"reading embedding shard {n}/{len(index['shards'])}")
         data = store.get_full(s["key"])
         if sha256_hex(data) != s["sha256"]:
             raise VerificationError("an embedding shard does not match the SHA-256 in index.json; rerun 'embed'")
@@ -223,6 +225,7 @@ def previous_selected(store: B2Store, collection: str, round_name: str) -> set[s
     """
     out: set[str] = set()
     base = f"selected/{collection}/"
+    stage_note("listing earlier rounds")
     for rel, _ in store.list(base):
         parts = rel[len(base):].split("/")
         if len(parts) == 2 and parts[1] == "subset.parquet" and parts[0] < round_name:
@@ -241,12 +244,15 @@ def select_round(store: B2Store, collection: str, model_name: str, round_name: s
     initial = [i for i, n in enumerate(names) if n in earlier]
     if len(initial) >= len(names):
         raise PoolError("every image in the pool was already selected in an earlier round")
+    stage_note("farthest-point sampling")
     space = selection.selection_space(emb, pca_dims)
     picks, dists = selection.farthest_point_sampling(space, budget, initial)
     rows = [{"rank": r + 1, "name": names[i], "key": keys[i], "sha256": shas[i],
              "fps_distance": float(d)} for r, (i, d) in enumerate(zip(picks, dists))]
     base = sel_prefix(collection, round_name)
+    stage_note("writing subset.parquet")
     store.put(base + "subset.parquet", shards.subset_to_parquet(rows), "application/vnd.apache.parquet")
+    stage_note("signing links")
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires)
     manifest = {
         "collection": collection,
@@ -258,6 +264,7 @@ def select_round(store: B2Store, collection: str, model_name: str, round_name: s
         "items": [{"rank": r["rank"], "name": r["name"], "key": r["key"], "sha256": r["sha256"],
                    "url": store.presign_get(r["key"], expires)} for r in rows],
     }
+    stage_note("writing manifest.json")
     store.put_json(base + "manifest.json", manifest)
     log(f"select: {len(rows)} of {len(names) - len(initial)} candidate images "
         f"({len(initial)} already selected in earlier rounds)")
@@ -274,6 +281,7 @@ def report_round(store: B2Store, collection: str, model_name: str, round_name: s
         raise ConfigError("--trials must be at least 1")
     names, _, _, _ = read_embeddings(store, collection, model_name)
     base = sel_prefix(collection, round_name)
+    stage_note("reading subset.parquet")
     try:
         rows = shards.parquet_to_rows(store.get(base + "subset.parquet"))
     except PoolError:
@@ -293,6 +301,7 @@ def report_round(store: B2Store, collection: str, model_name: str, round_name: s
     }
     if labels:
         known = [n for n in candidates if n in labels]
+        stage_note(f"{trials} seeded random subsets")
         rnd = selection.random_baseline(known, len(chosen), labels, trials, seed)
         fps = selection.classes_covered(chosen, labels)
         report["class_coverage"] = {
@@ -310,6 +319,7 @@ def report_round(store: B2Store, collection: str, model_name: str, round_name: s
         }
     else:
         report["class_coverage"] = None
+    stage_note("writing the report")
     store.put_json(report_key(round_name), report)
     return report
 

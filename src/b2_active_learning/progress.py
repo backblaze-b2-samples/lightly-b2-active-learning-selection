@@ -6,6 +6,7 @@ on CPU or a large single-object transfer. Use it as a context manager so the
 heartbeat stops when the stage ends, also on errors and Ctrl-C.
 """
 
+import contextvars
 import functools
 import sys
 import threading
@@ -120,13 +121,28 @@ class Progress:
         return False
 
 
+_STAGE: contextvars.ContextVar = contextvars.ContextVar("stage", default=None)
+
+
+def stage_note(text: str) -> None:
+    """Name the part of the current staged step that is running (shown on its progress lines)."""
+    p = _STAGE.get()
+    if p is not None:
+        p.note(text)
+
+
 def staged(label: str):
-    """Decorator: run a step that has no natural count inside a heartbeat-only Progress."""
+    """Decorator: run a step that has no natural count inside a heartbeat-only Progress;
+    the step names its parts with stage_note()."""
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             with Progress(label, None) as p:
-                result = fn(*args, **kwargs)
+                token = _STAGE.set(p)
+                try:
+                    result = fn(*args, **kwargs)
+                finally:
+                    _STAGE.reset(token)
                 p.done()
             return result
         return wrapper

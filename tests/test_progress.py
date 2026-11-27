@@ -125,3 +125,20 @@ def test_listing_reports_each_page(tmp_path):
     pages = []
     listed = store.list("pool/c/", on_page=pages.append)
     assert len(listed) == 7 and sum(pages) == 7 and len(pages) >= 3  # the fake pages by 2
+
+
+def test_staged_steps_name_their_parts(monkeypatch, capsys):
+    monkeypatch.setattr(progress, "DEFAULT_INTERVAL", 0.1)
+
+    @progress.staged("demo step")
+    def step():
+        progress.stage_note("part one")
+        time.sleep(0.25)
+        progress.stage_note("part two")
+        time.sleep(0.25)
+        return 7
+
+    assert step() == 7
+    got = lines(capsys.readouterr().err, "demo step")
+    assert any("part one" in l for l in got) and any("part two" in l for l in got)
+    progress.stage_note("outside any step")  # no staged step: does nothing
