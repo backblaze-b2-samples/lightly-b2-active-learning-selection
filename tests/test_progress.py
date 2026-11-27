@@ -142,3 +142,15 @@ def test_staged_steps_name_their_parts(monkeypatch, capsys):
     got = lines(capsys.readouterr().err, "demo step")
     assert any("part one" in l for l in got) and any("part two" in l for l in got)
     progress.stage_note("outside any step")  # no staged step: does nothing
+
+
+def test_cleanup_reports_each_listing_page(tmp_path, monkeypatch):
+    notes = []
+    real_note = progress.Progress.note
+    monkeypatch.setattr(progress.Progress, "note", lambda self, extra: (notes.append(extra), real_note(self, extra)))
+    store = B2Store(FakeS3(), "bucket", pipeline.run_prefix("cleanup-progress"), Ledger(tmp_path / "l.jsonl"))
+    for i in range(5):
+        store.put(f"pool/c/img-{i}.png", b"x")
+    res = pipeline.cleanup(store, store.ledger)
+    assert res["versions_left"] == res["markers_left"] == res["objects_left"] == 0
+    assert any("versions listed" in n for n in notes) and any("current objects listed" in n for n in notes)

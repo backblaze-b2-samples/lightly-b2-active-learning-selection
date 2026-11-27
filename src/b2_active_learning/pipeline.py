@@ -430,11 +430,18 @@ def _cleanup(store: B2Store, ledger: Ledger, stage: Progress) -> dict:
             left_alone.append(store.rel(k))
     pairs = list(dict.fromkeys(pairs))
 
-    def present():
+    def present(what: str):
         """(versions, current keys, delete markers) that exist now where this run wrote."""
         if run_scoped:
-            versions, markers = store.list_versions_full(store.prefix)
-            return set(versions), {k for k, _ in store.list_full(store.prefix)}, markers
+            versions, markers = store.list_versions_full(
+                store.prefix, on_page=lambda n: stage.note(f"{what}: {n} versions listed"))
+            count = {"n": 0}
+
+            def add(n):
+                count["n"] += n
+                stage.note(f"{what}: {count['n']} current objects listed")
+
+            return set(versions), {k for k, _ in store.list_full(store.prefix, on_page=add)}, markers
         versions, current = set(), set()
         for parent in sorted({k.rsplit("/", 1)[0] + "/" for k, _ in pairs if "/" in k}):
             found, _ = store.list_versions_full(parent)
@@ -443,14 +450,14 @@ def _cleanup(store: B2Store, ledger: Ledger, stage: Progress) -> dict:
         return versions, current, []
 
     stage.note("listing what this run wrote")
-    versions, current, _ = present()
+    versions, current, _ = present("listing what this run wrote")
     exists = [(k, v) for k, v in pairs if ((k, v) in versions if v else k in current)]
     stage.note(f"deleting {len(exists)} object versions")
     store.delete_versions(exists)
     stage.note("listing the run prefix again")
     out = {"recorded": len(pairs), "deleted": len(exists), "already_gone": len(pairs) - len(exists),
            "plain_deletes": sum(1 for _, v in exists if not v), "left_alone": left_alone}
-    versions, current, markers = present()
+    versions, current, markers = present("listing the run prefix again")
     if run_scoped:
         out.update(versions_left=len(versions), markers_left=len(markers), objects_left=len(current))
     out["remaining"] = sum(1 for k, v in pairs if ((k, v) in versions if v else k in current))

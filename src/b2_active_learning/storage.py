@@ -299,10 +299,10 @@ class B2Store:
                     on_page(len(contents))
         return out
 
-    def list_versions_full(self, full_prefix: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    def list_versions_full(self, full_prefix: str, on_page=None) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
         """(versions, delete markers) under an absolute prefix, each as (full key, version id).
 
-        Used only to verify and clean up test and demo runs.
+        Used only to verify and clean up test and demo runs. on_page(n) runs after each page.
         """
         versions, markers = [], []
         with b2_errors("list versions"):
@@ -312,6 +312,8 @@ class B2Store:
             for page in pages:
                 versions += [(v["Key"], v.get("VersionId")) for v in page.get("Versions", [])]
                 markers += [(m["Key"], m.get("VersionId")) for m in page.get("DeleteMarkers", [])]
+                if on_page:
+                    on_page(len(versions) + len(markers))
         return versions, markers
 
     def versions_of(self, full_key: str) -> list[tuple[str, float]]:
