@@ -95,19 +95,20 @@ def cmd_verify(args):
         extra = sorted(set(listed) - {r["key"] for r in rows})
         log(f"verify: list_objects_v2 shows {len(listed)} objects under the run prefix, "
             f"{len(extra)} not in the ledger")
+        versions, markers = store.list_versions_full(store.prefix)
+        recorded = set(store.ledger.versions())
+        log(f"verify: list_object_versions shows {len(versions)} versions and {len(markers)} delete "
+            f"markers under the run prefix; {len(set(versions) - recorded)} versions not in the ledger, "
+            f"{len(recorded - set(versions))} ledger versions missing")
 
 
 def cmd_cleanup(args):
     store = _store(args, ledger_required=True)
-    res = pipeline.cleanup(store, store.ledger)
-    msg = f"cleanup: deleted {res['deleted']} keys the run wrote; {res['remaining']} of them remain"
-    if "under_prefix" in res:
-        msg += f"; objects under the run prefix now: {res['under_prefix']}"
-    print(msg)
+    print(pipeline.format_cleanup(pipeline.cleanup(store, store.ledger)))
 
 
 def cmd_demo(args):
-    nonce = args.nonce or pipeline.new_nonce()
+    nonce = args.nonce = args.nonce or pipeline.new_nonce()
     cfg = load_config()
     store = B2Store(make_s3_client(cfg), cfg.bucket, pipeline.run_prefix(nonce))
     device = model.pick_device(args.device)
@@ -118,7 +119,8 @@ def cmd_demo(args):
 
 def _common(p, ledger=True):
     p.add_argument("--prefix", default="", help="key prefix for every object (default: none)")
-    p.add_argument("--nonce", help="test/demo run: use create-sample/<repo>/<nonce>/ and its ledger")
+    p.add_argument("--nonce", help="work inside the test/demo run create-sample/<repo>/<nonce>/ and "
+                   "append to its ledger (continues that run; only 'demo' refuses a used nonce)")
     if ledger:
         p.add_argument("--ledger", help="local JSONL file that records every key written (for cleanup)")
 
@@ -212,7 +214,13 @@ def main(argv=None) -> int:
         log(f"error: {e}")
         return e.exit_code
     except KeyboardInterrupt:
-        log("interrupted: nothing half-written is used by later steps; rerun the same command")
+        if args.command == "demo":
+            log(f"interrupted: a demo nonce is never reused. If the cleanup line above does not "
+                f"show 0 left, run: make cleanup NONCE={args.nonce}; then start a new run "
+                f"(make demo without NONCE)")
+        else:
+            log("interrupted: nothing half-written is used by later steps; rerun the same command "
+                "(with --nonce it continues that run's ledger, so cleanup still covers everything)")
         return INTERRUPTED_EXIT_CODE
 
 

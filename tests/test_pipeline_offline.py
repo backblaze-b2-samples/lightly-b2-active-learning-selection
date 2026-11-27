@@ -1,7 +1,9 @@
 """The whole workflow against an in-memory S3 stand-in, on CPU (offline, no credentials)."""
 
+import _thread
 import io
 import json
+import time
 
 import pytest
 import torch
@@ -27,12 +29,12 @@ def make_pool(path, n=12):
 
 @pytest.fixture
 def store(tmp_path):
-    return B2Store(FakeS3(), "bucket", "create-sample/x/test-nonce/", Ledger(tmp_path / "ledger.jsonl"))
+    return B2Store(FakeS3(), "bucket", pipeline.run_prefix("test-nonce"), Ledger(tmp_path / "ledger.jsonl"))
 
 
 def test_full_flow_two_rounds_then_exact_cleanup(tmp_path, store):
     s3 = store.client
-    s3.objects["unrelated/keep-me.txt"] = b"someone else's object"
+    s3.seed("unrelated/keep-me.txt", b"someone else's object")
     assert pipeline.upload_pool(store, make_pool(tmp_path / "pool"), COLL) == 12
     index = pipeline.embed_collection(store, COLL, MODEL, TINY, CPU, shard_rows=5)
     assert index["images"] == 12 and len(index["shards"]) == 3
@@ -47,15 +49,24 @@ def test_full_flow_two_rounds_then_exact_cleanup(tmp_path, store):
     rep = pipeline.report_round(store, COLL, MODEL, "round-002", labels, trials=20)
     assert rep["subset_size"] == 4 and rep["candidates"] == 8
     assert json.loads(store.get("reports/round-002.json"))["round"] == "round-002"
+    # earlier rounds are the ones whose names sort before: round-001 keeps its baseline
+    again = pipeline.report_round(store, COLL, MODEL, "round-001", labels, trials=20)
+    assert again["candidates"] == 12
+    # content type comes from the file extension
+    assert {v["ContentType"] for v in s3.versions if v["Key"].endswith(".png")} == {"image/png"}
     # reuse the stored checkpoint (weights_only load) instead of training again
     pipeline.embed_collection(store, COLL, MODEL, TINY, CPU, reuse_checkpoint=True, shard_rows=5)
     checked = pipeline.verify_ledger(store, store.ledger)
     assert checked and all(c["match"] for c in checked)
-    # only the S3 operations the card names (plus delete_objects for cleanup)
+    # only the S3 operations the card names (cleanup adds delete_objects and list_object_versions)
     assert set(s3.calls) <= {"put_object", "get_object", "list_objects_v2", "generate_presigned_url"}
+    # shards, index and the round-001 report were overwritten: several versions per key
+    assert len(store.ledger.versions()) > len(store.ledger.keys())
     res = pipeline.cleanup(store, store.ledger)
-    assert res["remaining"] == 0 and res["under_prefix"] == 0
-    assert s3.objects == {"unrelated/keep-me.txt": b"someone else's object"}
+    assert res["deleted"] == len(store.ledger.versions()) and res["plain_deletes"] == 0
+    assert res["versions_left"] == res["markers_left"] == res["objects_left"] == 0
+    # every version is gone, no delete markers, and the unrelated object is untouched
+    assert [(v["Key"], v["marker"]) for v in s3.versions] == [("unrelated/keep-me.txt", False)]
 
 
 def test_interrupted_embed_leaves_no_index_and_rerun_works(tmp_path, store):
@@ -70,6 +81,41 @@ def test_interrupted_embed_leaves_no_index_and_rerun_works(tmp_path, store):
     store.client.fail_put_on = None
     pipeline.embed_collection(store, COLL, MODEL, TINY, CPU, shard_rows=5)
     assert len(pipeline.select_round(store, COLL, MODEL, "round-001", 3)["rows"]) == 3
+
+
+def test_interrupted_parallel_upload_stops_and_cleanup_leaves_nothing(tmp_path, store):
+    s3 = store.client
+    s3.put_delay = 0.01
+    s3.on_put = lambda n: _thread.interrupt_main() if n == 10 else None  # Ctrl-C mid-upload
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.upload_pool(store, make_pool(tmp_path / "pool", n=200), COLL, workers=8)
+    written = len(s3.versions)
+    assert 10 <= written < 200  # queued uploads were cancelled
+    time.sleep(0.5)
+    assert len(s3.versions) == written  # no worker kept uploading after the interrupt returned
+    assert len(store.ledger.versions()) == written  # in-flight uploads finished and were recorded
+    res = pipeline.cleanup(store, store.ledger)
+    assert res["versions_left"] == res["markers_left"] == res["objects_left"] == 0
+    assert s3.versions == []
+
+
+def test_cleanup_covers_an_upload_cut_short(tmp_path, store):
+    s3 = store.client
+    store.ledger.record({"event": "intent", "key": store.full("pool/demo/cut.png")})
+    s3.seed(store.full("pool/demo/cut.png"), b"written, but the response never arrived")
+    res = pipeline.cleanup(store, store.ledger)
+    assert res["deleted"] == 1 and res["versions_left"] == 0 and s3.versions == []
+
+
+def test_cleanup_outside_a_run_prefix_never_sweeps(tmp_path):
+    s3 = FakeS3()
+    s3.seed("pool/demo/other.png", b"not ours")
+    store = B2Store(s3, "bucket", "", Ledger(tmp_path / "l.jsonl"))
+    store.put("pool/demo/ours.png", b"ours")
+    store.ledger.record({"event": "intent", "key": "pool/demo/cut.png"})
+    res = pipeline.cleanup(store, store.ledger)
+    assert res["remaining"] == 0 and res["plain_deletes"] == 1
+    assert s3.objects == {"pool/demo/other.png": b"not ours"}
 
 
 def test_empty_or_missing_pool_is_a_pool_error(tmp_path, store):
@@ -93,13 +139,13 @@ def test_bomb_in_pool_is_skipped_with_a_message(tmp_path, store, capsys):
 
 def test_demo_refuses_a_used_prefix(tmp_path):
     s3 = FakeS3()
-    s3.objects["create-sample/x/used/pool/a.png"] = b"x"
-    store = B2Store(s3, "bucket", "create-sample/x/used/")
+    s3.seed(pipeline.run_prefix("used") + "pool/a.png", b"x")
+    store = B2Store(s3, "bucket", pipeline.run_prefix("used"))
     with pytest.raises(PrefixInUseError):
         pipeline.run_demo(store, tmp_path, "used", 10, 2, TINY, CPU, keep=False)
     (tmp_path / "runs" / "fresh-nonce").mkdir(parents=True)  # used before, even if B2 is empty now
     with pytest.raises(PrefixInUseError):
-        pipeline.run_demo(B2Store(FakeS3(), "b", "create-sample/x/fresh-nonce/"), tmp_path,
+        pipeline.run_demo(B2Store(FakeS3(), "b", pipeline.run_prefix("fresh-nonce")), tmp_path,
                           "fresh-nonce", 10, 2, TINY, CPU, keep=False)
 
 

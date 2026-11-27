@@ -13,11 +13,11 @@ Bucket layout, relative to the key prefix (empty by default, `--prefix` to chang
 
 import hashlib
 import json
+import mimetypes
 import re
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -25,6 +25,7 @@ import numpy as np
 
 from . import dataset, images, model, selection, shards
 from .errors import ConfigError, PoolError, PrefixInUseError, VerificationError
+from .parallel import run_parallel
 from .progress import Progress, log
 from .storage import B2Store, Ledger, sha256_hex
 
@@ -91,13 +92,11 @@ def upload_pool(store: B2Store, source: Path, collection: str, workers: int = 32
     base = pool_prefix(collection)
 
     def one(p: Path):
-        ctype = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         store.put(base + p.relative_to(source).as_posix(), p.read_bytes(), ctype)
         progress.update()
 
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        for f in [ex.submit(one, p) for p in files]:
-            f.result()
+    run_parallel(one, files, workers)
     progress.done()
     return len(files)
 
@@ -121,8 +120,7 @@ def load_pool(store: B2Store, collection: str, image_size: int, workers: int = 3
         progress.update()
         return data
 
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        blobs = list(ex.map(fetch, [k for k, _ in listing]))
+    blobs = run_parallel(fetch, [k for k, _ in listing], workers)
     progress.done()
     names, keys, shas, ims = [], [], [], []
     for (rel, _), data in zip(listing, blobs):
@@ -211,12 +209,16 @@ def read_embeddings(store: B2Store, collection: str, model_name: str):
 # ---- select -------------------------------------------------------------------------
 
 def previous_selected(store: B2Store, collection: str, round_name: str) -> set[str]:
-    """Image names chosen by every other round of this collection."""
+    """Image names chosen by the earlier rounds of this collection.
+
+    Earlier means a round name that sorts before this one (round-001 < round-002), so
+    re-selecting or re-reporting a round gives the same answer after later rounds exist.
+    """
     out: set[str] = set()
     base = f"selected/{collection}/"
     for rel, _ in store.list(base):
         parts = rel[len(base):].split("/")
-        if len(parts) == 2 and parts[1] == "subset.parquet" and parts[0] != round_name:
+        if len(parts) == 2 and parts[1] == "subset.parquet" and parts[0] < round_name:
             out |= {r["name"] for r in shards.parquet_to_rows(store.get(rel))}
     return out
 
@@ -333,14 +335,13 @@ def verify_ledger(store: B2Store, ledger: Ledger, workers: int = 16) -> list[dic
 
     def check(item):
         key, e = item
-        data = store.get_full(key)
+        data = store.get_full(key, e.get("version_id"))
         got = sha256_hex(data)
         progress.update()
         return {"key": store.rel(key), "size": len(data), "sha256": got,
                 "match": len(data) == e["size"] and got == e["sha256"]}
 
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        out = list(ex.map(check, sorted(written.items())))
+    out = run_parallel(check, sorted(written.items()), workers)
     progress.done()
     bad = [r["key"] for r in out if not r["match"]]
     if bad:
@@ -366,25 +367,57 @@ def verify_manifest_links(store: B2Store, collection: str, round_name: str) -> i
             raise VerificationError(f"manifest link for rank {item['rank']} returned different bytes")
         progress.update()
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        list(ex.map(check, manifest["items"]))
+    run_parallel(check, manifest["items"], 8)
     progress.done()
     return len(manifest["items"])
 
 
 def cleanup(store: B2Store, ledger: Ledger) -> dict:
-    """Delete exactly the keys the ledger names, then confirm none of them remain."""
-    keys = ledger.keys()
-    if keys:
-        store.delete_exact(keys)
-    parents = sorted({k.rsplit("/", 1)[0] + "/" if "/" in k else "" for k in keys})
-    still = set()
-    for parent in parents:
-        still |= {k for k, _ in store.list_full(parent)}
-    out = {"deleted": len(keys), "remaining": len(still & set(keys))}
-    if store.prefix:
-        out["under_prefix"] = len(store.list(""))
+    """Delete exactly the object versions the ledger records, then count what is left.
+
+    Never a prefix sweep: only (key, VersionId) pairs this run wrote, including earlier
+    versions of keys it overwrote. An upload cut short has no recorded VersionId: under a
+    test or demo run prefix (unique per nonce) every version at that exact key is this run's,
+    so they are looked up and deleted; elsewhere that key gets a plain delete.
+    """
+    pairs = ledger.versions()
+    run_scoped = store.prefix.startswith(RUN_ROOT)
+    for k in ledger.unconfirmed():
+        if run_scoped:
+            found, _ = store.list_versions_full(k)
+            pairs += [(vk, vid) for vk, vid in found if vk == k]
+        else:
+            pairs.append((k, None))
+    pairs = list(dict.fromkeys(pairs))
+    store.delete_versions(pairs)
+    out = {"deleted": len(pairs), "plain_deletes": sum(1 for _, v in pairs if not v)}
+    if run_scoped:
+        versions, markers = store.list_versions_full(store.prefix)
+        out.update(versions_left=len(versions), markers_left=len(markers),
+                   objects_left=len(store.list("")))
+        out["remaining"] = len(versions)
+    else:
+        parents = sorted({k.rsplit("/", 1)[0] + "/" for k, _ in pairs if "/" in k})
+        listed_versions, listed_keys = set(), set()
+        for parent in parents:
+            found, _ = store.list_versions_full(parent)
+            listed_versions |= set(found)
+            listed_keys |= {k for k, _ in store.list_full(parent)}
+        out["remaining"] = sum(1 for k, v in pairs
+                               if ((k, v) in listed_versions if v else k in listed_keys))
     return out
+
+
+def format_cleanup(res: dict) -> str:
+    msg = f"cleanup: deleted {res['deleted']} object versions this run wrote"
+    if "versions_left" in res:
+        msg += (f"; left under the run prefix: {res['versions_left']} versions, "
+                f"{res['markers_left']} delete markers, {res['objects_left']} objects")
+    else:
+        msg += f"; {res['remaining']} of them remain"
+    if res.get("plain_deletes"):
+        msg += f" ({res['plain_deletes']} without a VersionId: deleted by key only)"
+    return msg
 
 
 # ---- demo --------------------------------------------------------------------------------
@@ -398,14 +431,14 @@ def run_demo(store: B2Store, workdir: Path, nonce: str, n_images: int, budget: i
         raise PrefixInUseError(
             f"nonce {nonce} was already used (a run prefix is never reused); omit NONCE for a fresh one"
         )
-    run_dir.mkdir(parents=True)
-    ledger = Ledger(run_dir / "ledger.jsonl")
-    store.ledger = ledger
     log(f"run: nonce {nonce}, {n_images} EuroSAT images, budget {budget}, device {device.type}")
     archive = dataset.ensure_eurosat(workdir / "datasets")
     images_dir, labels_csv = dataset.build_balanced_pool(
         archive, n_images, 0, workdir / "pools" / f"eurosat-{n_images}-seed0")
     labels = dataset.read_labels(labels_csv)
+    run_dir.mkdir(parents=True)  # only now: the nonce counts as used from its first write
+    ledger = Ledger(run_dir / "ledger.jsonl")
+    store.ledger = ledger
     collection, model_name, round_name = "eurosat", "simclr-resnet18", "round-001"
     ok = False
     try:
@@ -424,9 +457,9 @@ def run_demo(store: B2Store, workdir: Path, nonce: str, n_images: int, budget: i
             log(f"keep: objects stay under the run prefix; remove them with: make cleanup NONCE={nonce}")
         else:
             try:
-                res = cleanup(store, ledger)
-                log(f"cleanup: deleted {res['deleted']} keys this run wrote; {res['remaining']} remain")
-            except Exception as e:  # report and keep the original outcome
-                log(f"cleanup failed ({e}); rerun: make cleanup NONCE={nonce}")
+                log(format_cleanup(cleanup(store, ledger)))
+            except BaseException as e:  # report, and keep the original outcome
+                log(f"cleanup did not finish ({type(e).__name__}); remove what this run wrote with: "
+                    f"make cleanup NONCE={nonce}")
                 if ok:
                     raise

@@ -2,7 +2,8 @@
 
 `make_s3_client` is the only place an S3 client is built. Every object this
 sample writes goes through `B2Store.put`, which records the exact key in a
-local ledger first, so cleanup can delete exactly those keys and nothing else.
+local ledger first and the returned VersionId after, so cleanup can delete
+exactly those object versions and nothing else.
 """
 
 from __future__ import annotations
@@ -101,10 +102,12 @@ def b2_errors(action: str, rel_key: str | None = None):
 
 
 class Ledger:
-    """Append-only local record of every key a run writes (JSON lines).
+    """Append-only local record of every object version a run writes (JSON lines).
 
     The intent line is written and flushed BEFORE the upload, so even an
-    interrupted upload is covered by cleanup.
+    interrupted upload is covered by cleanup. The put line records the
+    VersionId B2 returns, so cleanup can remove every version the run wrote,
+    including earlier versions of keys the run overwrote.
     """
 
     def __init__(self, path: Path):
@@ -141,12 +144,25 @@ class Ledger:
         return list(seen)
 
     def written(self) -> dict[str, dict]:
-        """key -> the last completed write (size and sha256)."""
+        """key -> the last completed write (size, sha256, version_id)."""
         out: dict[str, dict] = {}
         for e in self.entries():
             if e.get("event") == "put" and isinstance(e.get("key"), str):
                 out[e["key"]] = e
         return out
+
+    def versions(self) -> list[tuple[str, str | None]]:
+        """Every (key, version_id) the run wrote, in order; version_id None when B2 returned none."""
+        seen: dict[tuple[str, str | None], None] = {}
+        for e in self.entries():
+            if e.get("event") == "put" and isinstance(e.get("key"), str):
+                seen.setdefault((e["key"], e.get("version_id")), None)
+        return list(seen)
+
+    def unconfirmed(self) -> list[str]:
+        """Keys with an intent line but no recorded put (an upload cut short)."""
+        done = {k for k, _ in self.versions()}
+        return [k for k in self.keys() if k not in done]
 
 
 class B2Store:
@@ -169,12 +185,14 @@ class B2Store:
         return full_key[len(self.prefix):] if full_key.startswith(self.prefix) else full_key
 
     def put(self, rel: str, data: bytes, content_type: str = "application/octet-stream") -> dict:
-        key = self.full(rel)
+        target = self.full(rel)
         if self.ledger:
-            self.ledger.record({"event": "intent", "key": key})
+            self.ledger.record({"event": "intent", "key": target})
         with b2_errors("upload", rel):
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
-        entry = {"event": "put", "key": key, "size": len(data), "sha256": sha256_hex(data)}
+            resp = self.client.put_object(Bucket=self.bucket, Key=target, Body=data,
+                                          ContentType=content_type)
+        entry = {"event": "put", "key": target, "size": len(data), "sha256": sha256_hex(data),
+                 "version_id": resp.get("VersionId")}
         if self.ledger:
             self.ledger.record(entry)
         return entry
@@ -188,9 +206,10 @@ class B2Store:
             resp = self.client.get_object(Bucket=self.bucket, Key=self.full(rel))
             return resp["Body"].read()
 
-    def get_full(self, full_key: str) -> bytes:
+    def get_full(self, full_key: str, version_id: str | None = None) -> bytes:
+        extra = {"VersionId": version_id} if version_id else {}
         with b2_errors("download", self.rel(full_key)):
-            resp = self.client.get_object(Bucket=self.bucket, Key=full_key)
+            resp = self.client.get_object(Bucket=self.bucket, Key=full_key, **extra)
             return resp["Body"].read()
 
     def list(self, rel_prefix: str = "") -> list[tuple[str, int]]:
@@ -209,6 +228,21 @@ class B2Store:
                     out.append((obj["Key"], int(obj["Size"])))
         return out
 
+    def list_versions_full(self, full_prefix: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """(versions, delete markers) under an absolute prefix, each as (full key, version id).
+
+        Used only to verify and clean up test and demo runs.
+        """
+        versions, markers = [], []
+        with b2_errors("list versions"):
+            pages = self.client.get_paginator("list_object_versions").paginate(
+                Bucket=self.bucket, Prefix=full_prefix
+            )
+            for page in pages:
+                versions += [(v["Key"], v.get("VersionId")) for v in page.get("Versions", [])]
+                markers += [(m["Key"], m.get("VersionId")) for m in page.get("DeleteMarkers", [])]
+        return versions, markers
+
     def any_object(self, rel_prefix: str = "") -> bool:
         with b2_errors("list"):
             resp = self.client.list_objects_v2(
@@ -224,20 +258,24 @@ class B2Store:
                 "get_object", Params={"Bucket": self.bucket, "Key": full_key}, ExpiresIn=expires
             )
 
-    def delete_exact(self, full_keys: list[str]) -> int:
-        """Delete exactly these keys (never a prefix sweep). Returns how many were requested."""
+    def delete_versions(self, pairs: list[tuple[str, str | None]]) -> int:
+        """Delete exactly these (key, version id) pairs, never a prefix sweep.
+
+        A pair without a version id is a plain delete of that exact key (on a versioned
+        bucket that only hides the object behind a delete marker).
+        """
         done = 0
-        for i in range(0, len(full_keys), 1000):
-            chunk = full_keys[i:i + 1000]
+        for i in range(0, len(pairs), 1000):
+            chunk = pairs[i:i + 1000]
+            objects = [{"Key": k, "VersionId": v} if v else {"Key": k} for k, v in chunk]
             with b2_errors("cleanup"):
                 resp = self.client.delete_objects(
-                    Bucket=self.bucket,
-                    Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": True},
+                    Bucket=self.bucket, Delete={"Objects": objects, "Quiet": True}
                 )
-            errors = resp.get("Errors") or []
+            errors = [e for e in resp.get("Errors") or [] if e.get("Code") != "NoSuchVersion"]
             if errors:
                 raise B2AccessError(
-                    f"cleanup: B2 refused to delete {len(errors)} object(s) "
+                    f"cleanup: B2 refused to delete {len(errors)} object version(s) "
                     f"({errors[0].get('Code')}); rerun the cleanup command"
                 )
             done += len(chunk)

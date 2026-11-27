@@ -37,15 +37,18 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
   request_checksum_calculation="when_required", response_checksum_validation="when_required")`
   and the endpoint `https://s3.<B2_REGION>.backblazeb2.com`. No framework builds its own client.
   `tests/test_config_and_client.py` fails if any boto3 client in `src/` lacks the user agent.
-- S3 calls: `list_objects_v2`, `get_object`, `put_object`, `generate_presigned_url`, plus
-  `delete_objects` on exact keys for cleanup only. All go through `storage.B2Store`.
+- S3 calls: `list_objects_v2`, `get_object`, `put_object`, `generate_presigned_url`; for
+  test/demo cleanup and its verification also `delete_objects` on exact (key, VersionId) pairs
+  and `list_object_versions`. All go through `storage.B2Store`.
 - Configuration comes only from the environment or `.env`, under `B2_APPLICATION_KEY_ID`,
   `B2_APPLICATION_KEY`, `B2_BUCKET_NAME`, `B2_REGION` and `B2_PUBLIC_URL_BASE` (optional,
   unused by this CLI), with no aliases (`config.load_config`).
 - The demo and tests against real B2 write and list only under
   `create-sample/lightly-b2-active-learning-selection/<nonce>/`, with a new nonce per run
-  (refused if already used), and clean up only the exact keys recorded in that run's ledger
-  (`.local/runs/<nonce>/ledger.jsonl`). Normal use writes under `--prefix` (default: none).
+  (`demo` refuses a used one; the step commands with `--nonce` continue that run), and clean up
+  only the exact object versions recorded in that run's ledger
+  (`.local/runs/<nonce>/ledger.jsonl`, `storage.Ledger`, `pipeline.cleanup`), confirmed by a
+  versions listing of the run prefix. Normal use writes under `--prefix` (default: none).
   No bucket, lifecycle, CORS or key changes.
 
 ## Conventions
@@ -53,6 +56,8 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
 - Credentials, bucket names, account and bucket ids, tokens and signed URLs never reach output,
   logs or commits. `.env` and `.local/` stay gitignored. Presigned URLs live only in
   `manifest.json` in B2.
+- Parallel B2 work goes through `parallel.run_parallel`: on Ctrl-C or an error it cancels
+  queued work and waits for requests in flight, so cleanup never races a worker.
 - Operations that take noticeable time (download, upload, training, embedding, read-back)
   print progress to stderr every 2 seconds (`progress.Progress`).
 - Expected failures raise an `errors.SampleError` subclass; the CLI prints one line and exits

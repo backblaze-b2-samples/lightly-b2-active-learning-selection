@@ -1,7 +1,9 @@
 # Every target runs inside the uv-managed environment of this repo; nothing is installed globally.
 # NONCE: test/demo run id (default: a fresh <UTC time>-<4 hex>). KEEP=1: keep demo objects.
+# DEVICE: auto (default), mps, cuda or cpu for training and embedding.
 NONCE ?=
 KEEP ?=
+DEVICE ?=
 
 .PHONY: setup test test-offline demo verify cleanup
 
@@ -10,14 +12,14 @@ setup:
 
 # Offline unit tests plus the integration test against real B2 (needs B2 credentials).
 test:
-	uv run pytest -q -s $(if $(NONCE),--nonce $(NONCE),)
+	uv run pytest -q -s $(if $(NONCE),--nonce $(NONCE),) $(if $(DEVICE),--device $(DEVICE),)
 
 # Offline unit tests only (what CI runs; no credentials).
 test-offline:
 	uv run pytest -m "not b2" -q
 
 demo:
-	uv run lightly-b2-select demo $(if $(NONCE),--nonce $(NONCE),) $(if $(KEEP),--keep,)
+	uv run lightly-b2-select demo $(if $(NONCE),--nonce $(NONCE),) $(if $(KEEP),--keep,) $(if $(DEVICE),--device $(DEVICE),)
 
 verify:
 	@test -n "$(NONCE)" || { echo "usage: make verify NONCE=<nonce of a KEEP=1 demo>" >&2; exit 2; }

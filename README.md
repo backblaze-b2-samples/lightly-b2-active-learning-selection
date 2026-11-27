@@ -16,7 +16,7 @@ covers.
 
 You need a Backblaze B2 bucket and an application key for it, [uv](https://docs.astral.sh/uv/)
 and `make`. An Apple silicon Mac (MPS) or an NVIDIA GPU (CUDA) is used when present; otherwise
-everything runs on CPU, slower.
+everything runs on CPU, much slower (see the timings below; `DEVICE=cpu` forces it).
 
 ```bash
 git clone https://github.com/backblaze-b2-samples/lightly-b2-active-learning-selection.git
@@ -33,6 +33,11 @@ wrote, prints the report, and deletes what it wrote. Everything goes under
 
 `make test` runs the offline unit tests plus a smaller end-to-end test against your bucket (200
 images). `make test-offline` needs no credentials.
+
+Timings measured on an Apple M4 Max: `make test` takes about 1.5 minutes on MPS and
+about 11 minutes (9.6 of them training) with `DEVICE=cpu`; `make demo` takes about 6 minutes on MPS. On CPU the demo's
+training step alone is estimated at about 37 minutes (measured per epoch, times 30 epochs); a
+slower CPU takes longer.
 
 ## Expected output
 
@@ -75,23 +80,33 @@ by a class or so (training on MPS, CUDA and CPU is not bit-identical).
 
 ## Clean up
 
-`make demo` and `make test` delete exactly the keys they wrote, using the run's local ledger
-(`.local/runs/<nonce>/ledger.jsonl`), and print how many remain (0). To keep the objects for a
-look, then remove them:
+`make demo` and `make test` delete exactly the object versions they wrote, using the run's local
+ledger (`.local/runs/<nonce>/ledger.jsonl`), then list the run prefix and print how many
+versions, delete markers and objects are left (0, 0, 0). B2 keeps every version of an object, so
+a plain delete would only hide it: the ledger records the `VersionId` each upload returns
+(including earlier versions of keys a run overwrote), and cleanup deletes exactly those versions.
+If B2 ever returned no `VersionId`, that key gets a plain delete and the cleanup line says so.
+To keep the objects for a look, then remove them:
 
 ```bash
 make demo KEEP=1              # prints its nonce
 make verify NONCE=<nonce>     # reads every object back: size and SHA-256 against the ledger
-make cleanup NONCE=<nonce>    # deletes exactly those keys
+make cleanup NONCE=<nonce>    # deletes exactly the versions the run wrote
 ```
 
-Cleanup only ever calls `delete_objects` on keys listed in the ledger, never a prefix sweep.
+Cleanup only ever calls `delete_objects` on (key, version) pairs listed in the ledger, never a
+prefix sweep. If a run is interrupted, uploads already in flight finish and are recorded before
+cleanup starts, and no new upload begins.
 The EuroSAT download and local pools stay in `.local/`; delete that folder to reclaim the space.
 
 ## Use it on your own images
 
-Every command takes `--prefix` (default: none, so keys start at `pool/`, `embeddings/` and so on)
-and `--ledger FILE` to record what it writes.
+The B2 commands (`upload`, `embed`, `select`, `report`, `verify`, `cleanup`) take `--prefix`
+(default: none, so keys start at `pool/`, `embeddings/` and so on) and `--ledger FILE` to record
+what they write; `prepare-eurosat` and `demo` do not. `--nonce N` instead works inside the test
+run prefix `create-sample/lightly-b2-active-learning-selection/N/` with the ledger
+`.local/runs/N/ledger.jsonl`: on these commands it continues that run (a later `cleanup --nonce N`
+removes everything the run wrote). Only `demo` refuses a nonce that was already used.
 
 ```bash
 uv run lightly-b2-select upload --source ./frames --collection line-3
@@ -100,7 +115,9 @@ uv run lightly-b2-select select --collection line-3 --round round-001 --budget 2
 uv run lightly-b2-select report --collection line-3 --round round-001   # add --labels FILE if you have a labeled check set
 ```
 
-The next round (`--round round-002`) never re-selects images chosen in earlier rounds. After new
+The next round (`--round round-002`) never re-selects images chosen in earlier rounds, where
+earlier means a round name that sorts before it (`round-001` before `round-002`); selecting or
+reporting `round-001` again after `round-002` exists gives the same baseline as before. After new
 frames land in the pool, `embed --reuse-checkpoint` embeds them with the stored model instead of
 training again. Run any command with `--help` for its options (`--device`, `--epochs`,
 `--expires` for link lifetime, `--pca-dims`).
@@ -140,8 +157,10 @@ reports/<round>.json                                pool size, subset size, clas
 Every boto3 client is built in `storage.make_s3_client` with the endpoint
 `https://s3.<B2_REGION>.backblazeb2.com` and
 `Config(user_agent_extra="b2ai-lightly-active-learning-selection", request_checksum_calculation="when_required", response_checksum_validation="when_required")`.
-The S3 calls are `list_objects_v2`, `get_object`, `put_object` and `generate_presigned_url`;
-cleanup of test and demo objects also uses `delete_objects` on exact keys.
+The S3 calls are `list_objects_v2`, `get_object`, `put_object` and `generate_presigned_url`.
+Cleanup of test and demo objects also uses `delete_objects` on exact (key, `VersionId`) pairs,
+and `list_object_versions` to confirm nothing is left (and, for an upload cut short before its
+`VersionId` came back, to find that exact key's versions under the run prefix).
 
 ## When to use it
 
@@ -166,7 +185,10 @@ cleanup of test and demo objects also uses `delete_objects` on exact keys.
   weaker than a large pretrained backbone. On the EuroSAT check set, a selection of 10 covered 8
   of 10 classes (200-image test) and 9 of 10 (3,000-image demo) in our runs, against random
   means of 6.6 and 6.5. With budgets of 15 or 20 the gap over random was smaller and
-  sometimes zero. Treat the number as a check that the loop works, not as a
+  sometimes zero. Later rounds and other pools can match or fall below random: in an
+  independent check, a second 200-image round covered 6 classes against a random mean of 6.5,
+  and a different 200-image draw covered 7 against 6.6; in our own experiments, some pool and
+  training-seed combinations at budget 15 fell just below the random mean. Treat the number as a check that the loop works, not as a
   benchmark, and do not read it as a labeling-cost saving.
 - **Memory.** `embed` holds the whole pool, resized to 64x64, in memory: fine for tens of
   thousands of images, not for millions. Images are resized to a square (`--image-size`).
@@ -188,10 +210,15 @@ pool. The LightlyOne platform, its Worker and LightlyTrain are not used.
 **Are labels used for selection?** No. The EuroSAT class names go to a separate local CSV used
 only by `report` to measure class coverage. Pool files get neutral names (`tile-00042.jpg`).
 
-**What if a run is interrupted?** Rerun the same command. Every key is recorded in the ledger
-before it is uploaded, so cleanup covers partial uploads, and `select` only reads embeddings
-listed in a complete `index.json`. A test or demo nonce is never reused: start a new run without
-`NONCE` (or with a new one).
+**What if a run is interrupted?** Ctrl-C stops new uploads at once and waits for the ones in
+flight, so the ledger records every object version that exists. `select` only reads embeddings
+listed in a complete `index.json`, so nothing half-written is used.
+- `make demo` cleans up what it wrote before exiting (the cleanup line shows what is left). A demo
+  nonce is never reused: if anything is left, run `make cleanup NONCE=<nonce>`, then start a new
+  run with `make demo` (no `NONCE`).
+- `make test` cleans up the same way; start a new run the same way.
+- The step commands (`upload`, `embed`, `select`, `report`): rerun the same command. With
+  `--nonce` it continues that run's ledger, so `cleanup --nonce` still removes everything.
 
 **What do the exit codes mean?** 2 usage, 3 configuration (missing env var, bad region),
 4 B2 access (credentials, permissions, unreachable endpoint), 5 missing or empty pool or

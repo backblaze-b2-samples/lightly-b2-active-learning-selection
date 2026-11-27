@@ -1,6 +1,10 @@
-"""An in-memory stand-in for the boto3 S3 client, for offline tests (no credentials, no network)."""
+"""An in-memory stand-in for the boto3 S3 client on a versioned bucket (like B2), for offline
+tests (no credentials, no network)."""
 
 import io
+import itertools
+import threading
+import time
 
 
 class _Body:
@@ -12,10 +16,15 @@ class _Body:
 
 
 class _Paginator:
-    def __init__(self, client):
-        self.client = client
+    def __init__(self, client, name):
+        self.client, self.name = client, name
 
     def paginate(self, Bucket, Prefix=""):
+        if self.name == "list_object_versions":
+            vs = [v for v in self.client.versions if v["Key"].startswith(Prefix)]
+            yield {"Versions": [{"Key": v["Key"], "VersionId": v["VersionId"]} for v in vs if not v["marker"]],
+                   "DeleteMarkers": [{"Key": v["Key"], "VersionId": v["VersionId"]} for v in vs if v["marker"]]}
+            return
         keys = sorted(k for k in self.client.objects if k.startswith(Prefix))
         for i in range(0, max(len(keys), 1), 2):  # tiny pages exercise pagination
             yield {"Contents": [{"Key": k, "Size": len(self.client.objects[k])} for k in keys[i:i + 2]]}
@@ -23,34 +32,68 @@ class _Paginator:
 
 class FakeS3:
     def __init__(self):
-        self.objects: dict[str, bytes] = {}
+        self.versions: list[dict] = []  # oldest first: Key, VersionId, Body, marker
         self.calls: list[str] = []
         self.fail_put_on = None  # substring: put_object raises KeyboardInterrupt for matching keys
+        self.put_delay = 0.0
+        self.on_put = None  # callback(number of puts so far), runs in the worker thread
+        self._ids = itertools.count(1)
+        self.put_count = 0
+        self._lock = threading.Lock()
+
+    @property
+    def objects(self) -> dict[str, bytes]:
+        """Current (latest, not deleted) object per key."""
+        out = {}
+        for v in self.versions:
+            if v["marker"]:
+                out.pop(v["Key"], None)
+            else:
+                out[v["Key"]] = v["Body"]
+        return out
+
+    def seed(self, key: str, body: bytes):
+        self.versions.append({"Key": key, "VersionId": f"v{next(self._ids)}", "Body": body, "marker": False})
 
     def put_object(self, Bucket, Key, Body, ContentType=None):
         self.calls.append("put_object")
         if self.fail_put_on and self.fail_put_on in Key:
             raise KeyboardInterrupt
-        self.objects[Key] = bytes(Body)
-        return {}
+        if self.put_delay:
+            time.sleep(self.put_delay)
+        with self._lock:
+            vid = f"v{next(self._ids)}"
+            self.versions.append({"Key": Key, "VersionId": vid, "Body": bytes(Body), "marker": False,
+                                  "ContentType": ContentType})
+            self.put_count += 1
+            n = self.put_count
+        if self.on_put:
+            self.on_put(n)
+        return {"VersionId": vid}
 
-    def get_object(self, Bucket, Key):
+    def get_object(self, Bucket, Key, VersionId=None):
         self.calls.append("get_object")
-        if Key not in self.objects:
+        if VersionId:
+            body = next((v["Body"] for v in self.versions
+                         if v["Key"] == Key and v["VersionId"] == VersionId and not v["marker"]), None)
+        else:
+            body = self.objects.get(Key)
+        if body is None:
             from botocore.exceptions import ClientError
             raise ClientError({"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}},
                               "GetObject")
-        return {"Body": _Body(self.objects[Key])}
+        return {"Body": _Body(body)}
 
     def list_objects_v2(self, Bucket, Prefix="", MaxKeys=1000):
         self.calls.append("list_objects_v2")
-        keys = sorted(k for k in self.objects if k.startswith(Prefix))[:MaxKeys]
-        return {"Contents": [{"Key": k, "Size": len(self.objects[k])} for k in keys]} if keys else {}
+        cur = self.objects
+        keys = sorted(k for k in cur if k.startswith(Prefix))[:MaxKeys]
+        return {"Contents": [{"Key": k, "Size": len(cur[k])} for k in keys]} if keys else {}
 
     def get_paginator(self, name):
-        assert name == "list_objects_v2"
-        self.calls.append("list_objects_v2")
-        return _Paginator(self)
+        assert name in ("list_objects_v2", "list_object_versions")
+        self.calls.append(name)
+        return _Paginator(self, name)
 
     def generate_presigned_url(self, op, Params, ExpiresIn):
         self.calls.append("generate_presigned_url")
@@ -58,6 +101,12 @@ class FakeS3:
 
     def delete_objects(self, Bucket, Delete):
         self.calls.append("delete_objects")
-        for o in Delete["Objects"]:
-            self.objects.pop(o["Key"], None)
+        with self._lock:
+            for o in Delete["Objects"]:
+                if o.get("VersionId"):
+                    self.versions = [v for v in self.versions
+                                     if not (v["Key"] == o["Key"] and v["VersionId"] == o["VersionId"])]
+                else:  # versioned bucket: a plain delete only adds a delete marker
+                    self.versions.append({"Key": o["Key"], "VersionId": f"m{next(self._ids)}",
+                                          "Body": b"", "marker": True})
         return {}
