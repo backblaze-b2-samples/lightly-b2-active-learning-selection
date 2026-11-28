@@ -15,6 +15,7 @@ import pytest
 from b2_active_learning import dataset, model, pipeline, shards
 from b2_active_learning.config import load_config
 from b2_active_learning.errors import ConfigError
+from b2_active_learning.progress import Progress
 from b2_active_learning.storage import B2Store, make_s3_client
 
 pytestmark = pytest.mark.b2
@@ -38,7 +39,9 @@ def test_flow_against_real_b2(request):
             keep_note="test: objects stay for the checks below; the test deletes them when it ends")
         print(f"\nnonce {nonce}\n" + pipeline.format_report(report))
 
-        listed = dict(store.list(""))
+        with Progress("test: list run prefix", None, "objects listed") as p:
+            listed = dict(store.list("", on_page=p.update))
+            p.done()
         base_e = "embeddings/eurosat/simclr-resnet18/"
         shard_keys = [k for k in listed if k.startswith(base_e + "shard-")]
         assert shard_keys and base_e + "index.json" in listed and base_e + "checkpoint.pt" in listed

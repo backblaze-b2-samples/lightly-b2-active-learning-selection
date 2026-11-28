@@ -58,7 +58,7 @@ def test_full_flow_two_rounds_then_exact_cleanup(tmp_path, store):
     pipeline.embed_collection(store, COLL, MODEL, TINY, CPU, reuse_checkpoint=True, shard_rows=5)
     checked = pipeline.verify_ledger(store, store.ledger)
     assert checked and all(c["match"] for c in checked)
-    # only the S3 operations the card names (cleanup adds delete_objects and list_object_versions)
+    # only the S3 operations this sample uses (cleanup adds delete_objects and list_object_versions)
     assert set(s3.calls) <= {"put_object", "get_object", "list_objects_v2", "generate_presigned_url"}
     # shards, index and the round-001 report were overwritten: several versions per key
     assert len(store.ledger.versions()) > len(store.ledger.keys())
@@ -208,3 +208,22 @@ def test_a_download_cut_off_mid_body_is_requested_again(tmp_path, store):
     from b2_active_learning.errors import B2AccessError
     with pytest.raises(B2AccessError, match="IncompleteReadError"):
         store.get("pool/demo/a.png")
+
+
+def test_report_without_labels_never_overwrites_class_coverage(tmp_path, store):
+    from b2_active_learning.errors import ConfigError
+
+    pipeline.upload_pool(store, make_pool(tmp_path / "pool"), COLL)
+    pipeline.embed_collection(store, COLL, MODEL, TINY, CPU)
+    pipeline.select_round(store, COLL, MODEL, "round-001", 4)
+    labels = {f"img-{i:02d}.png": str(i % 3) for i in range(12)}
+    pipeline.report_round(store, COLL, MODEL, "round-001", labels, trials=20)
+    before = store.get("reports/round-001.json")
+    with pytest.raises(ConfigError, match="already has class coverage"):
+        pipeline.report_round(store, COLL, MODEL, "round-001", None)
+    assert store.get("reports/round-001.json") == before
+    assert json.loads(before)["class_coverage"]["selected_classes_covered"] >= 1
+    # a round with no report yet, or none with coverage, still gets a report without labels
+    pipeline.select_round(store, COLL, MODEL, "round-002", 4)
+    assert pipeline.report_round(store, COLL, MODEL, "round-002", None)["class_coverage"] is None
+    assert pipeline.report_round(store, COLL, MODEL, "round-002", None)["class_coverage"] is None

@@ -8,7 +8,7 @@ from pathlib import Path
 from . import dataset, model, pipeline, selection
 from .config import load_config
 from .errors import INTERRUPTED_EXIT_CODE, ConfigError, SampleError, VerificationError
-from .progress import log, startup_step
+from .progress import Progress, log, startup_step
 from .storage import MAX_PRESIGN_SECONDS, B2Store, Ledger, make_s3_client
 
 WORKDIR = Path(".local")
@@ -104,11 +104,15 @@ def cmd_verify(args):
     log(f"verify: {len(rows)} objects read back; {len(rows) - len(bad)} match the run ledger in size "
         f"and SHA-256, {len(bad)} differ" + ("" if args.all or not rows else " (--all lists every object)"))
     if store.prefix:
-        listed = dict(store.list(""))
+        with Progress("verify: list run prefix", None, "objects listed") as p:
+            listed = dict(store.list("", on_page=p.update))
+            p.done()
         extra = sorted(set(listed) - {r["key"] for r in rows})
         log(f"verify: list_objects_v2 shows {len(listed)} objects under the run prefix, "
             f"{len(extra)} not in the ledger")
-        versions, markers = store.list_versions_full(store.prefix)
+        with Progress("verify: list versions", None, "versions and delete markers listed") as p:
+            versions, markers = store.list_versions_full(store.prefix, on_page=p.update)
+            p.done()
         recorded = set(store.ledger.versions())
         log(f"verify: list_object_versions shows {len(versions)} versions and {len(markers)} delete "
             f"markers under the run prefix; {len(set(versions) - recorded)} versions not in the ledger, "
@@ -200,7 +204,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--collection", required=True)
     p.add_argument("--model", default="simclr-resnet18", choices=model.MODEL_NAMES)
     p.add_argument("--round", required=True)
-    p.add_argument("--labels", help="labeled check set: CSV with a name,label header")
+    p.add_argument("--labels", help="labeled check set: CSV with a name,label header. Without it "
+                   "the report has no class coverage, and an existing report of the round that has "
+                   "class coverage is refused, never overwritten (nothing is changed)")
     p.add_argument("--trials", type=int, default=1000, help="seeded random subsets for the baseline")
     p.set_defaults(func=cmd_report)
 

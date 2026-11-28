@@ -13,6 +13,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import tempfile
 import urllib.request
 import zipfile
@@ -84,37 +85,68 @@ _TILE = re.compile(r"^tile-[0-9]{5}\.jpg$")
 
 
 def _pool_meta(out_dir: Path) -> dict | None:
-    """The pool.json this tool wrote in out_dir, or None (missing, unreadable or foreign)."""
+    """The pool.json this tool wrote in out_dir, or None (missing, a symlink, unreadable or foreign)."""
+    meta_path = out_dir / "pool.json"
+    if meta_path.is_symlink():
+        return None
     try:
-        meta = json.loads((out_dir / "pool.json").read_text(encoding="utf-8"))
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return meta if isinstance(meta, dict) and meta.get("tool") == POOL_TOOL else None
 
 
+def _refuse_symlinks(out_dir: Path) -> None:
+    if out_dir.is_symlink():
+        raise ConfigError(f"--out {out_dir.name} is a symbolic link; choose a real folder "
+                          "(nothing was changed)")
+
+
 def _check_only_own_files(out_dir: Path) -> list[str]:
-    """Raise unless out_dir holds only what prepare-eurosat writes; return the tile names."""
+    """Raise unless out_dir holds only what prepare-eurosat writes; return the tile names.
+
+    Symbolic links are never followed: out_dir, its images folder, labels.csv, pool.json and
+    every tile must be the real folder or regular file this tool writes, else nothing changes.
+    """
+    _refuse_symlinks(out_dir)
+    refused = ConfigError(f"--out {out_dir.name} holds files prepare-eurosat did not write "
+                          "(or symbolic links); choose a new folder (nothing was changed)")
+    tiles: list[str] = []
+    with os.scandir(out_dir) as it:
+        for e in it:
+            if e.is_symlink():
+                raise refused
+            if e.name == "images" and e.is_dir(follow_symlinks=False):
+                continue
+            if e.name in ("labels.csv", "pool.json") and e.is_file(follow_symlinks=False):
+                continue
+            raise refused
     images_dir = out_dir / "images"
-    entries = set(os.listdir(out_dir))
-    tiles = os.listdir(images_dir) if images_dir.is_dir() else []
-    foreign = (entries - {"images", "labels.csv", "pool.json"}) | {
-        t for t in tiles if not _TILE.match(t) or not (images_dir / t).is_file()}
-    if foreign:
-        raise ConfigError(f"--out {out_dir.name} holds files prepare-eurosat did not write; "
-                          "choose a new folder (nothing was changed)")
+    if images_dir.is_dir() and not images_dir.is_symlink():
+        with os.scandir(images_dir) as it:
+            for e in it:
+                if e.is_symlink() or not e.is_file(follow_symlinks=False) or not _TILE.match(e.name):
+                    raise refused
+                tiles.append(e.name)
     return tiles
 
 
 def _remove_own_pool(out_dir: Path) -> None:
-    """Delete a pool this tool built, file by file (never a recursive delete)."""
+    """Delete a pool this tool built, file by file (never a recursive delete, never via a link)."""
     images_dir = out_dir / "images"
     tiles = _check_only_own_files(out_dir)
     for t in tiles:
-        (images_dir / t).unlink()
-    if images_dir.is_dir():
+        tile = images_dir / t
+        if not stat.S_ISREG(os.lstat(tile).st_mode):  # changed since the check: stop untouched
+            raise ConfigError(f"--out {out_dir.name} changed while it was being replaced; "
+                              "check it by hand")
+        os.unlink(tile)
+    if images_dir.is_dir() and not images_dir.is_symlink():
         images_dir.rmdir()
     for name in ("labels.csv", "pool.json"):
-        (out_dir / name).unlink(missing_ok=True)
+        f = out_dir / name
+        if f.exists() and not f.is_symlink() and f.is_file():
+            os.unlink(f)
     out_dir.rmdir()
 
 
@@ -131,6 +163,7 @@ def build_balanced_pool(zip_path: Path, count: int, seed: int, out_dir: Path) ->
     out_dir = Path(out_dir)
     images_dir, labels_csv = out_dir / "images", out_dir / "labels.csv"
     meta = {"tool": POOL_TOOL, "count": count, "seed": seed, "archive_sha256": EUROSAT_SHA256}
+    _refuse_symlinks(out_dir)
     if out_dir.exists():
         if not out_dir.is_dir():
             raise ConfigError(f"--out {out_dir.name} is a file, not a folder")
@@ -138,10 +171,10 @@ def build_balanced_pool(zip_path: Path, count: int, seed: int, out_dir: Path) ->
         if existing is None and any(out_dir.iterdir()):
             raise ConfigError(f"--out {out_dir.name} is not empty and is not a pool made by "
                               "prepare-eurosat; choose a new folder (nothing was changed)")
+        if existing is not None:
+            _check_only_own_files(out_dir)  # refuse before building or reusing anything
         if existing == meta and labels_csv.is_file() and images_dir.is_dir():
             return images_dir, labels_csv
-        if existing is not None:
-            _check_only_own_files(out_dir)  # refuse before building anything
     try:
         zf = zipfile.ZipFile(zip_path)
     except zipfile.BadZipFile:

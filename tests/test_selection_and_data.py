@@ -178,3 +178,57 @@ def test_an_empty_out_folder_is_used_and_a_failed_build_leaves_no_temp_folder(tm
     _fake_archive(archive)
     images_dir, _ = dataset.build_balanced_pool(archive, 3, 0, out)
     assert len(list(images_dir.iterdir())) == 3
+
+
+def _own_pool_with_user_folder(tmp_path):
+    archive = tmp_path / "a.zip"
+    _fake_archive(archive)
+    out = tmp_path / "pool"
+    dataset.build_balanced_pool(archive, 6, 0, out)
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (mine / "tile-00000.jpg").write_bytes(b"user photo one")
+    (mine / "tile-00001.jpg").write_bytes(b"user photo two")
+    return archive, out, mine
+
+
+def _user_files_survive(mine):
+    assert (mine / "tile-00000.jpg").read_bytes() == b"user photo one"
+    assert (mine / "tile-00001.jpg").read_bytes() == b"user photo two"
+
+
+def test_symlinked_images_folder_is_refused_and_never_followed(tmp_path):
+    archive, out, mine = _own_pool_with_user_folder(tmp_path)
+    for t in (out / "images").iterdir():
+        t.unlink()
+    (out / "images").rmdir()
+    (out / "images").symlink_to(mine, target_is_directory=True)
+    for count in (6, 9):  # reuse and rebuild are both refused
+        with pytest.raises(ConfigError, match="symbolic links"):
+            dataset.build_balanced_pool(archive, count, 0, out)
+    _user_files_survive(mine)
+    assert (out / "images").is_symlink() and (out / "pool.json").is_file()
+
+
+def test_symlinked_tile_is_refused_and_its_target_kept(tmp_path):
+    archive, out, mine = _own_pool_with_user_folder(tmp_path)
+    (out / "images" / "tile-00002.jpg").unlink()
+    (out / "images" / "tile-00002.jpg").symlink_to(mine / "tile-00000.jpg")
+    with pytest.raises(ConfigError, match="symbolic links"):
+        dataset.build_balanced_pool(archive, 9, 0, out)
+    _user_files_survive(mine)
+    assert len(list((out / "images").iterdir())) == 6  # the pool itself is untouched too
+
+
+def test_symlinked_out_folder_is_refused(tmp_path):
+    archive, out, mine = _own_pool_with_user_folder(tmp_path)
+    link = tmp_path / "pool-link"
+    link.symlink_to(out, target_is_directory=True)
+    with pytest.raises(ConfigError, match="symbolic link"):
+        dataset.build_balanced_pool(archive, 9, 0, link)
+    assert len(list((out / "images").iterdir())) == 6 and (out / "pool.json").is_file()
+    user_link = tmp_path / "user-link"
+    user_link.symlink_to(mine, target_is_directory=True)
+    with pytest.raises(ConfigError, match="symbolic link"):
+        dataset.build_balanced_pool(archive, 6, 0, user_link)
+    _user_files_survive(mine)

@@ -212,6 +212,7 @@ reports/<round>.json                                pool size, subset size, clas
    default, `--expires` up to 7 days) into `manifest.json`. Links are never printed.
 5. **Report.** With a labeled check set (`--labels`, a `name,label` CSV), the report compares
    the classes the selection covers with 1,000 seeded random subsets of the same size.
+   Without `--labels`, a round whose report already has class coverage is refused, not overwritten.
 
 Every boto3 client is built in `storage.make_s3_client` with the endpoint
 `https://s3.<B2_REGION>.backblazeb2.com` and

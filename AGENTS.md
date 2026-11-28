@@ -56,7 +56,8 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
 
 - Credentials, bucket names, account and bucket ids, tokens and signed URLs never reach output,
   logs or commits. `.env` and `.local/` stay gitignored. Presigned URLs live only in
-  `manifest.json` in B2.
+  `manifest.json` in B2. Run ledgers under `.local/runs/` contain bucket-identifying version
+  ids: never share or commit them.
 - Parallel B2 work goes through `parallel.run_parallel`: on Ctrl-C or an error it cancels
   queued work and waits for requests in flight, so cleanup never races a worker.
 - Operations that take noticeable time (download, upload, training, embedding, read-back)
@@ -75,7 +76,8 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
   (`model.load_checkpoint`), Pillow's decompression-bomb limit stays at its default
   (`images.decode_image`), and nothing is written to local paths derived from object keys.
   Negative tests: `tests/test_safety.py`. Local folders: `prepare-eurosat --out` only replaces a
-  pool whose `pool.json` carries `dataset.POOL_TOOL`, deletes it file by file, and builds in a
+  pool whose `pool.json` carries `dataset.POOL_TOOL`, refuses any symbolic link in it (never
+  follows one), deletes it file by file, and builds in a
   fresh `tempfile.mkdtemp` folder (`dataset.build_balanced_pool`); tests in
   `tests/test_selection_and_data.py`.
 - The selection algorithm is this sample's own code (`selection.py`), not lightly's.

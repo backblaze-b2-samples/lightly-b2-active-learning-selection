@@ -318,6 +318,14 @@ def report_round(store: B2Store, collection: str, model_name: str, round_name: s
             "share_of_random_trials_below_selection": round(float(np.mean(np.array(rnd) < fps)), 3),
         }
     else:
+        stage_note("checking for an existing report")
+        try:
+            existing = json.loads(store.get(report_key(round_name)))
+        except PoolError:
+            existing = None
+        if isinstance(existing, dict) and existing.get("class_coverage"):
+            raise ConfigError(f"reports/{round_name}.json already has class coverage; pass --labels "
+                              "to recompute it (nothing was changed)")
         report["class_coverage"] = None
     stage_note("writing the report")
     store.put_json(report_key(round_name), report)
@@ -401,7 +409,9 @@ def cleanup(store: B2Store, ledger: Ledger) -> dict:
     Never a prefix sweep: only (key, VersionId) pairs this run wrote, including earlier
     versions of keys it overwrote. An upload cut short has no recorded VersionId: under a
     test or demo run prefix (unique per nonce) every version at that exact key is this run's,
-    so they are looked up and deleted; elsewhere that key gets a plain delete.
+    so they are looked up and deleted; elsewhere only the versions of that key written after
+    the upload attempt began are deleted (never a plain delete), and a key with no such
+    version is left alone and reported.
     """
     with Progress("cleanup", None) as stage:
         out = _cleanup(store, ledger, stage)

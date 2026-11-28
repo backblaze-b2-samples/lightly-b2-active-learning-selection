@@ -10,7 +10,8 @@ import sys
 import threading
 import time
 
-from .progress import FIRST_LINE, STARTUP, startup_step
+from .errors import INTERRUPTED_EXIT_CODE
+from .progress import FIRST_LINE, STARTUP, log, startup_step
 
 # (step shown to the user, module imported in that step), in order
 STARTUP_STEPS = (
@@ -40,6 +41,11 @@ def main() -> int:
         startup_step("reading configuration")
         from .cli import main as cli_main
         return cli_main()
+    except KeyboardInterrupt:
+        # Ctrl-C while the libraries load: nothing has been read or written yet.
+        done.set()
+        log(f"interrupted while {STARTUP['step']}: nothing was read or written")
+        return INTERRUPTED_EXIT_CODE
     finally:
         done.set()
 

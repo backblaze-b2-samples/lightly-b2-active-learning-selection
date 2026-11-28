@@ -155,3 +155,72 @@ def test_cleanup_reports_each_listing_page(tmp_path, monkeypatch):
     assert res["versions_left"] == res["markers_left"] == res["objects_left"] == 0
     assert any("versions listed" in n for n in notes) and any("current objects listed" in n for n in notes)
     assert any("5/5 object versions deleted" in n for n in notes)
+
+
+def test_verify_listings_report_progress(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    from b2_active_learning import cli
+
+    store = B2Store(FakeS3(), "bucket", pipeline.run_prefix("verify-progress"), Ledger(tmp_path / "l.jsonl"))
+    for i in range(5):
+        store.put(f"pool/c/img-{i}.png", b"x")
+    pages = []
+    real_update = progress.Progress.update
+    monkeypatch.setattr(progress.Progress, "update",
+                        lambda self, n=1, extra="": (pages.append((self.label, n)), real_update(self, n, extra)))
+    monkeypatch.setattr(cli, "_store", lambda args, ledger_required=False: store)
+    cli.cmd_verify(argparse.Namespace(all=False, json=False))
+    err = capsys.readouterr().err
+    assert "verify: list run prefix: 5 objects listed done" in err
+    assert "verify: list versions: 5 versions and delete markers listed done" in err
+    # both listings advance after every page (the fake pages objects by 2, versions in one page)
+    assert [n for label, n in pages if label == "verify: list run prefix"] == [2, 2, 1]
+    assert sum(n for label, n in pages if label == "verify: list versions") == 5
+
+
+def test_ctrl_c_while_loading_libraries_prints_one_line(monkeypatch, capsys):
+    import types
+
+    from b2_active_learning import entry
+
+    def interrupted(name):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(entry, "importlib", types.SimpleNamespace(import_module=interrupted))
+    monkeypatch.setattr(progress, "FIRST_LINE", __import__("threading").Event())
+    monkeypatch.setattr(entry, "FIRST_LINE", progress.FIRST_LINE)
+    assert entry.main() == 130
+    err = capsys.readouterr().err
+    assert err.splitlines() == ["interrupted while loading PyTorch: nothing was read or written"]
+
+
+def test_ctrl_c_during_parallel_requests_names_the_requests_in_flight(monkeypatch, capsys):
+    import _thread
+    import threading
+
+    import pytest
+
+    from b2_active_learning import parallel
+
+    monkeypatch.setattr(parallel, "NOTE_INTERVAL", 0.2)
+    started, finished = [], []
+    lock = threading.Lock()
+
+    def request(i):
+        with lock:
+            started.append(i)
+        if i == 0:
+            time.sleep(0.1)
+            _thread.interrupt_main()
+        time.sleep(0.3 + 0.2 * (i % 4))  # in-flight requests finish at different times
+        with lock:
+            finished.append(i)
+
+    with pytest.raises(KeyboardInterrupt):
+        parallel.run_parallel(request, range(40), 4)
+    notes = [l for l in capsys.readouterr().err.splitlines() if l.startswith("interrupted:")]
+    counts = [int(re.search(r"waiting for (\d+) request", l).group(1)) for l in notes if "waiting" in l]
+    assert counts and counts[0] >= 1 and counts == sorted(counts, reverse=True) and len(set(counts)) >= 2
+    assert notes[-1].startswith("interrupted: all requests in flight finished")
+    assert sorted(started) == sorted(finished) and len(started) < 40  # nothing left running, rest skipped
