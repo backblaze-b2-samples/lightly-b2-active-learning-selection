@@ -165,18 +165,21 @@ def test_verify_listings_report_progress(tmp_path, monkeypatch, capsys):
     store = B2Store(FakeS3(), "bucket", pipeline.run_prefix("verify-progress"), Ledger(tmp_path / "l.jsonl"))
     for i in range(5):
         store.put(f"pool/c/img-{i}.png", b"x")
-    pages = []
-    real_update = progress.Progress.update
+    pages, totals = [], []
+    real_update, real_set = progress.Progress.update, progress.Progress.set
     monkeypatch.setattr(progress.Progress, "update",
                         lambda self, n=1, extra="": (pages.append((self.label, n)), real_update(self, n, extra)))
+    monkeypatch.setattr(progress.Progress, "set",
+                        lambda self, n, extra="": (totals.append((self.label, n)), real_set(self, n, extra)))
     monkeypatch.setattr(cli, "_store", lambda args, ledger_required=False: store)
     cli.cmd_verify(argparse.Namespace(all=False, json=False))
     err = capsys.readouterr().err
     assert "verify: list run prefix: 5 objects listed done" in err
     assert "verify: list versions: 5 versions and delete markers listed done" in err
-    # both listings advance after every page (the fake pages objects by 2, versions in one page)
+    # both listings advance after every page (the fake pages by 2); the versions count is a
+    # running total, so the done line shows 5, not the sum of the totals
     assert [n for label, n in pages if label == "verify: list run prefix"] == [2, 2, 1]
-    assert sum(n for label, n in pages if label == "verify: list versions") == 5
+    assert [n for label, n in totals if label == "verify: list versions"] == [2, 4, 5]
 
 
 def test_ctrl_c_while_loading_libraries_prints_one_line(monkeypatch, capsys):

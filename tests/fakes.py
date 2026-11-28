@@ -26,9 +26,12 @@ class _Paginator:
     def paginate(self, Bucket, Prefix="", PaginationConfig=None):
         if self.name == "list_object_versions":
             vs = [v for v in self.client.versions if v["Key"].startswith(Prefix)]
-            yield {"Versions": [{"Key": v["Key"], "VersionId": v["VersionId"], "LastModified": v["LastModified"]}
-                                for v in vs if not v["marker"]],
-                   "DeleteMarkers": [{"Key": v["Key"], "VersionId": v["VersionId"]} for v in vs if v["marker"]]}
+            for i in range(0, max(len(vs), 1), 2):  # tiny pages exercise pagination
+                page = vs[i:i + 2]
+                yield {"Versions": [{"Key": v["Key"], "VersionId": v["VersionId"],
+                                     "LastModified": v["LastModified"]} for v in page if not v["marker"]],
+                       "DeleteMarkers": [{"Key": v["Key"], "VersionId": v["VersionId"]}
+                                         for v in page if v["marker"]]}
             return
         keys = sorted(k for k in self.client.objects if k.startswith(Prefix))
         for i in range(0, max(len(keys), 1), 2):  # tiny pages exercise pagination

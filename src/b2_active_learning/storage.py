@@ -302,7 +302,8 @@ class B2Store:
     def list_versions_full(self, full_prefix: str, on_page=None) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
         """(versions, delete markers) under an absolute prefix, each as (full key, version id).
 
-        Used only to verify and clean up test and demo runs. on_page(n) runs after each page.
+        Used only to verify and clean up test and demo runs. on_page(n) runs after each page,
+        with n the number of versions and delete markers listed so far.
         """
         versions, markers = [], []
         with b2_errors("list versions"):

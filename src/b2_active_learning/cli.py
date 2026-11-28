@@ -111,7 +111,7 @@ def cmd_verify(args):
         log(f"verify: list_objects_v2 shows {len(listed)} objects under the run prefix, "
             f"{len(extra)} not in the ledger")
         with Progress("verify: list versions", None, "versions and delete markers listed") as p:
-            versions, markers = store.list_versions_full(store.prefix, on_page=p.update)
+            versions, markers = store.list_versions_full(store.prefix, on_page=p.set)
             p.done()
         recorded = set(store.ledger.versions())
         log(f"verify: list_object_versions shows {len(versions)} versions and {len(markers)} delete "
