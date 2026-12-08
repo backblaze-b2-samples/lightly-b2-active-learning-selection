@@ -19,16 +19,17 @@ def _store(args, ledger_required: bool = False) -> B2Store:
     if getattr(args, "nonce", None):
         if args.prefix:
             raise ConfigError("use either --nonce or --prefix, not both")
-        prefix = pipeline.run_prefix(args.nonce)
         ledger_path = WORKDIR / "runs" / args.nonce / "ledger.jsonl"
+        ledger = Ledger(ledger_path)
+        prefix = pipeline.run_prefix(args.nonce, ledger)
     else:
         prefix = args.prefix or ""
         ledger_path = Path(args.ledger) if getattr(args, "ledger", None) else None
+        ledger = Ledger(ledger_path) if ledger_path else None
     if ledger_required and ledger_path is None:
         raise ConfigError("give --nonce or --ledger so the command knows which keys a run wrote")
     if ledger_required and not ledger_path.is_file():
         raise ConfigError("no ledger found for that run (check the nonce or --ledger path)")
-    ledger = Ledger(ledger_path) if ledger_path else None
     return B2Store(make_s3_client(cfg), cfg.bucket, prefix, ledger)
 
 
@@ -143,7 +144,7 @@ def cmd_demo(args):
 
 def _common(p, ledger=True):
     p.add_argument("--prefix", default="", help="key prefix for every object (default: none)")
-    p.add_argument("--nonce", help="work inside the test/demo run create-sample/<repo>/<nonce>/ and "
+    p.add_argument("--nonce", help=f"work inside the test/demo run {pipeline.RUN_ROOT}<nonce>/ and "
                    "append to its ledger (continues that run; only 'demo' refuses a used nonce)")
     if ledger:
         p.add_argument("--ledger", help="local JSONL file that records every key written (for cleanup)")
@@ -221,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     _common(p)
     p.set_defaults(func=cmd_cleanup)
 
-    p = sub.add_parser("demo", help="the whole flow on EuroSAT under create-sample/<repo>/<nonce>/")
+    p = sub.add_parser("demo", help=f"the whole flow on EuroSAT under {pipeline.RUN_ROOT}<nonce>/")
     p.add_argument("--nonce", help="run nonce (default: a fresh <UTC time>-<4 hex>)")
     p.add_argument("--images", type=int, default=3000)
     p.add_argument("--budget", type=int, default=10)

@@ -46,11 +46,12 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
   `B2_APPLICATION_KEY`, `B2_BUCKET_NAME`, `B2_REGION` and `B2_PUBLIC_URL_BASE` (optional,
   unused by this CLI), with no aliases (`config.load_config`).
 - The demo and tests against real B2 write and list only under
-  `create-sample/lightly-b2-active-learning-selection/<nonce>/`, with a new nonce per run
+  `lightly-b2-active-learning-selection/<nonce>/`, with a new nonce per run
   (`demo` refuses a used one; the step commands with `--nonce` continue that run), and clean up
   only the exact object versions recorded in that run's ledger
   (`.local/runs/<nonce>/ledger.jsonl`, `storage.Ledger`, `pipeline.cleanup`), confirmed by a
-  versions listing of the run prefix. Normal use writes under `--prefix` (default: none).
+  versions listing of the run prefix. Existing runs use their legacy prefix when all keys
+  in the nonce's ledger belong to it. Normal use writes under `--prefix` (default: none).
   No bucket, lifecycle, CORS or key changes.
 
 ## Conventions

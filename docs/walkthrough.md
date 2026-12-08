@@ -5,7 +5,7 @@ unlabeled images to B2, embed it, select 10 images to label, report class covera
 second round, check what was written, and clean up. It takes about 5 minutes on an Apple M4
 Max (MPS); on CPU, training takes several minutes longer.
 
-Every B2 command runs inside a test run prefix, `create-sample/lightly-b2-active-learning-selection/<nonce>/`,
+Every B2 command runs inside a test run prefix, `lightly-b2-active-learning-selection/<nonce>/`,
 so the last step can delete exactly what the walkthrough wrote. Progress lines go to stderr
 and repeat every 2 seconds with the elapsed time; most are left out of the expected results
 below. Counts and keys are from a real run; class coverage can differ by a class or so on

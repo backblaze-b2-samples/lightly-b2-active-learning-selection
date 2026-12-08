@@ -32,6 +32,10 @@ def store(tmp_path):
     return B2Store(FakeS3(), "bucket", pipeline.run_prefix("test-nonce"), Ledger(tmp_path / "ledger.jsonl"))
 
 
+def test_new_run_prefix():
+    assert pipeline.run_prefix("test-nonce") == "lightly-b2-active-learning-selection/test-nonce/"
+
+
 def test_full_flow_two_rounds_then_exact_cleanup(tmp_path, store):
     s3 = store.client
     s3.seed("unrelated/keep-me.txt", b"someone else's object")
@@ -124,21 +128,23 @@ def test_cleanup_outside_a_run_prefix_never_sweeps(tmp_path):
     assert not any(v["marker"] for v in s3.versions)  # versions deleted exactly, no delete markers
 
 
-def test_cut_short_upload_never_hides_another_writers_older_object(tmp_path):
+@pytest.mark.parametrize("prefix", ["", "lightly-b2-active-learning-selection/"])
+def test_cut_short_upload_never_hides_another_writers_older_object(tmp_path, prefix):
     s3 = FakeS3()
-    s3.seed("pool/demo/shared.png", b"another writer's object", when=time.time() - 3600)
-    store = B2Store(s3, "bucket", "", Ledger(tmp_path / "l.jsonl"))
+    store = B2Store(s3, "bucket", prefix, Ledger(tmp_path / "l.jsonl"))
+    key = store.full("pool/demo/shared.png")
+    s3.seed(key, b"another writer's object", when=time.time() - 3600)
     # this run tried to upload the same key but was cut short before anything was written
-    store.ledger.record({"event": "intent", "key": "pool/demo/shared.png", "time": time.time()})
+    store.ledger.record({"event": "intent", "key": key, "time": time.time()})
     res = pipeline.cleanup(store, store.ledger)
     assert res["deleted"] == 0 and res["left_alone"] == ["pool/demo/shared.png"]
-    assert s3.objects == {"pool/demo/shared.png": b"another writer's object"}
+    assert s3.objects == {key: b"another writer's object"}
     assert "left alone" in pipeline.format_cleanup(res)
     # if the cut-short upload did land, only that newer version goes; the older one is current again
-    s3.seed("pool/demo/shared.png", b"this run's interrupted upload")
+    s3.seed(key, b"this run's interrupted upload")
     res = pipeline.cleanup(store, store.ledger)
     assert res["deleted"] == 1 and res["left_alone"] == []
-    assert s3.objects == {"pool/demo/shared.png": b"another writer's object"}
+    assert s3.objects == {key: b"another writer's object"}
 
 
 def test_empty_or_missing_pool_is_a_pool_error(tmp_path, store):
