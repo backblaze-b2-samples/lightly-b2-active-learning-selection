@@ -140,6 +140,40 @@ def test_verify_prints_only_mismatches_and_a_summary(tmp_path, monkeypatch, caps
     assert len(capsys.readouterr().out.splitlines()) == 5
 
 
+def test_verify_and_cleanup_a_kept_legacy_demo(tmp_path, monkeypatch, capsys):
+    from fakes import FakeS3
+
+    from b2_active_learning import cli
+    from b2_active_learning.storage import B2Store, Ledger
+
+    nonce = "kept-demo"
+    legacy_prefix = f"create-sample/lightly-b2-active-learning-selection/{nonce}/"
+    ledger = Ledger(tmp_path / "runs" / nonce / "ledger.jsonl")
+    s3 = FakeS3()
+    store = B2Store(s3, GOOD["B2_BUCKET_NAME"], legacy_prefix, ledger)
+    recorded = store.put("pool/c/image.png", b"demo image")
+    s3.seed(recorded["key"], b"another writer's version of the same key")
+    new_key = f"lightly-b2-active-learning-selection/{nonce}/pool/c/image.png"
+    s3.seed(new_key, b"object under the new root")
+    monkeypatch.setattr(cli, "WORKDIR", tmp_path)
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(GOOD))
+    monkeypatch.setattr(cli, "make_s3_client", lambda cfg: s3)
+
+    assert main(["verify", "--nonce", nonce, "--all"]) == 0
+    out, err = capsys.readouterr()
+    assert out.startswith("pool/c/image.png  ") and "match=yes" in out
+    assert "2 versions and 0 delete markers under the run prefix" in err
+    assert "1 versions not in the ledger, 0 ledger versions missing" in err
+
+    assert main(["cleanup", "--nonce", nonce]) == 0
+    out = capsys.readouterr().out
+    assert "deleted 1 object versions" in out
+    assert "left under the run prefix: 1 versions, 0 delete markers, 1 objects" in out
+    assert len(s3.versions) == 2
+    assert s3.objects == {recorded["key"]: b"another writer's version of the same key",
+                          new_key: b"object under the new root"}
+
+
 def test_access_denied_names_the_key_capabilities_without_secrets():
     from botocore.exceptions import ClientError
 

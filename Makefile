@@ -1,5 +1,6 @@
 # Every target runs inside the uv-managed environment of this repo; nothing is installed globally.
-# NONCE: test/demo run id (default: a fresh <UTC time>-<4 hex>). KEEP=1: keep demo objects.
+# NONCE: test/demo run id under lightly-b2-active-learning-selection/<nonce>/.
+# Defaults to a fresh <UTC time>-<4 hex>. KEEP=1: keep demo objects.
 # DEVICE: auto (default), mps, cuda or cpu for training and embedding. ALL=1: verify lists every object.
 NONCE ?=
 KEEP ?=

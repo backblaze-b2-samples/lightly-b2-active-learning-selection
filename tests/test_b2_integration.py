@@ -1,6 +1,6 @@
 """Integration test against real Backblaze B2 (`make test`; needs B2 credentials).
 
-Uploads a small labeled EuroSAT pool under create-sample/<repo>/<nonce>/, trains
+Uploads a small labeled EuroSAT pool under lightly-b2-active-learning-selection/<nonce>/, trains
 and embeds with lightly, selects a subset, then checks that the shards, subset
 table, manifest and report are in B2 and read back byte-identical, that every
 manifest link returns the exact image bytes, and that the selection covers more

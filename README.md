@@ -31,8 +31,8 @@ Step by step, with the test inputs `examples/fetch.sh` downloads: [docs/walkthro
 
 `make demo` downloads EuroSAT once (about 95 MB, SHA-256 checked), uploads a balanced pool of
 3,000 tiles to your bucket, trains the embedding model, selects 10 images, checks everything it
-wrote, prints the report, and deletes what it wrote. Everything goes under
-`create-sample/lightly-b2-active-learning-selection/<nonce>/` in your bucket.
+wrote, prints the report, and deletes what it wrote. The demo writes under
+`lightly-b2-active-learning-selection/<nonce>/` in the bucket named by `B2_BUCKET_NAME`.
 
 `make test` runs the offline unit tests plus a smaller end-to-end test against your bucket (200
 images). `make test-offline` needs no credentials.
@@ -164,9 +164,11 @@ what they write; `prepare-eurosat` and `demo` do not. `prepare-eurosat --out` mu
 empty folder, or a pool that `prepare-eurosat` built itself (its `pool.json` carries the tool's
 marker); any other folder is refused untouched, and the pool is built in a fresh temporary folder
 beside it. `--nonce N` instead works inside the test
-run prefix `create-sample/lightly-b2-active-learning-selection/N/` with the ledger
+run prefix `lightly-b2-active-learning-selection/N/` with the ledger
 `.local/runs/N/ledger.jsonl`: on these commands it continues that run (a later `cleanup --nonce N`
-removes everything the run wrote). Only `demo` refuses a nonce that was already used.
+removes everything the run wrote). Older kept demos still work with `verify --nonce N` and
+`cleanup --nonce N` using their original prefix from the ledger. Only `demo` refuses a nonce
+that was already used.
 
 The step commands in order (upload, embed, select, report, a second round, verify, cleanup),
 each with its expected result, are in [docs/walkthrough.md](docs/walkthrough.md); for your own
