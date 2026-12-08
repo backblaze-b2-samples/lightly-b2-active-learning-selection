@@ -1,8 +1,9 @@
 """Console entry point: shows the command is alive before its first own output line.
 
 Loading PyTorch, lightly and boto3, opening the B2 client and checking the device can
-take several seconds on a cold start; until the CLI prints its first progress or log
-line, a "starting" line naming the current step appears every 2 seconds.
+take several seconds on a cold start. The first "starting" line prints at once, before
+any library loads; until the CLI prints its first progress or log line, a "starting"
+line naming the current step repeats every 2 seconds.
 """
 
 import importlib
@@ -27,6 +28,7 @@ def main() -> int:
     start = time.monotonic()
     done = threading.Event()
     startup_step(STARTUP_STEPS[0][0])
+    print(f"starting: {STARTUP['step']}", file=sys.stderr, flush=True)  # at once, before heavy imports
 
     def tick():
         while not done.wait(2.0) and not FIRST_LINE.is_set():

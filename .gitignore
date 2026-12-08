@@ -11,3 +11,6 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Walkthrough inputs downloaded by examples/fetch.sh (never committed)
+examples/eurosat-200/

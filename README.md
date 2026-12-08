@@ -27,6 +27,8 @@ cp .env.example .env   # then fill in your B2 values
 make demo
 ```
 
+Step by step, with the test inputs `examples/fetch.sh` downloads: [docs/walkthrough.md](docs/walkthrough.md).
+
 `make demo` downloads EuroSAT once (about 95 MB, SHA-256 checked), uploads a balanced pool of
 3,000 tiles to your bucket, trains the embedding model, selects 10 images, checks everything it
 wrote, prints the report, and deletes what it wrote. Everything goes under
@@ -50,7 +52,7 @@ downloads EuroSAT). Progress lines repeat every 2 seconds; most are trimmed here
 starting: loading torchvision [2s]
 starting: checking that the run prefix in B2 is unused [6s]
 starting: checking that the run prefix in B2 is unused [8s]
-run: nonce 20261127T135722Z-21c9-b41, 3000 EuroSAT images, budget 10, device mps
+run: nonce <nonce>, 3000 EuroSAT images, budget 10, device mps
 upload pool: 54/3000 images (2%) [2s]
 upload pool: 1651/3000 images (55%) [45s]
 upload pool: 2999/3000 images (100%) [87s]
@@ -165,12 +167,9 @@ run prefix `create-sample/lightly-b2-active-learning-selection/N/` with the ledg
 `.local/runs/N/ledger.jsonl`: on these commands it continues that run (a later `cleanup --nonce N`
 removes everything the run wrote). Only `demo` refuses a nonce that was already used.
 
-```bash
-uv run lightly-b2-select upload --source ./frames --collection line-3
-uv run lightly-b2-select embed --collection line-3
-uv run lightly-b2-select select --collection line-3 --round round-001 --budget 200
-uv run lightly-b2-select report --collection line-3 --round round-001   # add --labels FILE if you have a labeled check set
-```
+The step commands in order (upload, embed, select, report, a second round, verify, cleanup),
+each with its expected result, are in [docs/walkthrough.md](docs/walkthrough.md); for your own
+images, pass your folder as `--source` and your own `--collection` name.
 
 The next round (`--round round-002`) never re-selects images chosen in earlier rounds, where
 earlier means a round name that sorts before it (`round-001` before `round-002`); selecting or
@@ -294,7 +293,8 @@ labels.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Every third-party model component, dataset and dependency, with
+its license and source, is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Third-party software and data:
 

@@ -11,7 +11,7 @@ Parquet shards, picks the most diverse subset with farthest-point sampling, and 
 subset table, a manifest of presigned links for labelers, and a class-coverage report to B2.
 
 - Entrypoints: the console script runs `src/b2_active_learning/entry.py` (`main`: a "starting"
-  line naming the current startup step every 2 seconds), which calls `src/b2_active_learning/cli.py` (`main`, subcommands `prepare-eurosat`, `upload`,
+  line naming the current startup step at once, before any library loads, then every 2 seconds), which calls `src/b2_active_learning/cli.py` (`main`, subcommands `prepare-eurosat`, `upload`,
   `embed`, `select`, `report`, `verify`, `cleanup`, `demo`); the steps live in
   `src/b2_active_learning/pipeline.py`.
 - Extension points: a new backbone goes in `model.py` (`MODEL_NAMES`, `build_model`); a new
@@ -29,6 +29,7 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
 | Demo against real B2 | `make demo` (3,000 images; `KEEP=1` keeps the objects) | Yes |
 | Read back a kept demo | `make verify NONCE=<nonce>` (mismatches and a summary; `ALL=1` lists every object) | Yes |
 | Cleanup | `make cleanup NONCE=<nonce>` | Yes |
+| Walkthrough inputs | `examples/fetch.sh` (200 EuroSAT tiles, gitignored), then `docs/walkthrough.md` | No (the walkthrough's B2 steps: yes) |
 
 ## B2 integration
 
@@ -60,6 +61,14 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
   ids: never share or commit them.
 - Parallel B2 work goes through `parallel.run_parallel`: on Ctrl-C or an error it cancels
   queued work and waits for requests in flight, so cleanup never races a worker.
+- Keep the user informed: output starts at once; announce each step that may take over 10
+  seconds (what it does, size or duration if known); show n of N, bytes or percent when the
+  total is known (the percent is floored, so 100% only appears when the count reaches the
+  total); progress goes to stderr and animates only on a terminal (this CLI never redraws in
+  place: it prints plain lines). `progress.Progress(..., about=...)` and
+  `progress.staged(label, about)` announce a step on its first line; `select` and `report`
+  also announce their farthest-point sampling and random-baseline phases with their sizes.
+  Tests: `tests/test_progress.py`.
 - Operations that take noticeable time (download, upload, training, embedding, read-back)
   print progress to stderr at least every 2 seconds: `progress.Progress` has a heartbeat
   thread for slow single steps, is used as a context manager so the heartbeat stops on errors,

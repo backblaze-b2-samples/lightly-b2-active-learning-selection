@@ -233,7 +233,8 @@ def previous_selected(store: B2Store, collection: str, round_name: str) -> set[s
     return out
 
 
-@staged("select")
+@staged("select", "reads the embeddings, picks the subset by farthest-point sampling, "
+                  "writes subset.parquet and manifest.json")
 def select_round(store: B2Store, collection: str, model_name: str, round_name: str, budget: int,
                  expires: int = DEFAULT_EXPIRES, pca_dims: int = selection.DEFAULT_PCA_DIMS) -> dict:
     """Pick `budget` images by farthest-point sampling; write subset.parquet and manifest.json."""
@@ -245,6 +246,8 @@ def select_round(store: B2Store, collection: str, model_name: str, round_name: s
     if len(initial) >= len(names):
         raise PoolError("every image in the pool was already selected in an earlier round")
     stage_note("farthest-point sampling")
+    log(f"select: farthest-point sampling: {min(budget, len(names) - len(initial))} picks from "
+        f"{len(names) - len(initial)} candidates")
     space = selection.selection_space(emb, pca_dims)
     picks, dists = selection.farthest_point_sampling(space, budget, initial)
     rows = [{"rank": r + 1, "name": names[i], "key": keys[i], "sha256": shas[i],
@@ -273,7 +276,8 @@ def select_round(store: B2Store, collection: str, model_name: str, round_name: s
 
 # ---- report ---------------------------------------------------------------------------
 
-@staged("report")
+@staged("report", "reads the embeddings and the subset, compares class coverage with a "
+                  "random baseline when labels are given, writes the report")
 def report_round(store: B2Store, collection: str, model_name: str, round_name: str,
                  labels: dict[str, str] | None, trials: int = 1000, seed: int = 0) -> dict:
     """Pool size, subset size and class coverage versus seeded random subsets of the same size."""
@@ -302,6 +306,8 @@ def report_round(store: B2Store, collection: str, model_name: str, round_name: s
     if labels:
         known = [n for n in candidates if n in labels]
         stage_note(f"{trials} seeded random subsets")
+        log(f"report: random baseline: {trials} trials of {min(len(chosen), len(known))} images "
+            f"from {len(known)} labeled candidates")
         rnd = selection.random_baseline(known, len(chosen), labels, trials, seed)
         fps = selection.classes_covered(chosen, labels)
         report["class_coverage"] = {
