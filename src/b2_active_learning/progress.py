@@ -33,7 +33,7 @@ def log(msg: str) -> None:
 
 class Progress:
     def __init__(self, label: str, total: int | None, unit: str = "", interval: float | None = None,
-                 scale: float = 1.0):
+                 scale: float = 1.0, about: str = ""):
         self.label = label
         self.total = total
         self.unit = unit
@@ -46,7 +46,8 @@ class Progress:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         shown = self._fmt(total) if total is not None else None
-        log(f"{label}: starting ({shown} {unit})".rstrip() if shown is not None else f"{label}: starting")
+        start = f"{label}: starting ({shown} {unit})".rstrip() if shown is not None else f"{label}: starting"
+        log(f"{start}: {about}" if about else start)  # announce what the step does before it runs
         self._ticker = threading.Thread(target=self._heartbeat, daemon=True)
         self._ticker.start()
 
@@ -56,8 +57,8 @@ class Progress:
     def _line(self, extra: str) -> str:
         elapsed = time.monotonic() - self.start
         if self.total:
-            pct = 100.0 * self.count / self.total
-            body = f"{self._fmt(self.count)}/{self._fmt(self.total)} {self.unit} ({pct:.0f}%)"
+            pct = 100 * self.count // self.total  # floor: 100% only once the count reaches the total
+            body = f"{self._fmt(self.count)}/{self._fmt(self.total)} {self.unit} ({pct}%)"
         elif self.count or self.unit:
             body = f"{self._fmt(self.count)} {self.unit}"
         else:
@@ -131,13 +132,14 @@ def stage_note(text: str) -> None:
         p.note(text)
 
 
-def staged(label: str):
+def staged(label: str, about: str = ""):
     """Decorator: run a step that has no natural count inside a heartbeat-only Progress;
-    the step names its parts with stage_note()."""
+    its first line announces `about` (what the step does), and the step names its parts
+    with stage_note()."""
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
-            with Progress(label, None) as p:
+            with Progress(label, None, about=about) as p:
                 token = _STAGE.set(p)
                 try:
                     result = fn(*args, **kwargs)

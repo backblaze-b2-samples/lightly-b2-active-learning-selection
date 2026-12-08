@@ -182,7 +182,7 @@ def test_verify_listings_report_progress(tmp_path, monkeypatch, capsys):
     assert [n for label, n in totals if label == "verify: list versions"] == [2, 4, 5]
 
 
-def test_ctrl_c_while_loading_libraries_prints_one_line(monkeypatch, capsys):
+def test_ctrl_c_while_loading_libraries_prints_one_interrupt_line(monkeypatch, capsys):
     import types
 
     from b2_active_learning import entry
@@ -195,7 +195,8 @@ def test_ctrl_c_while_loading_libraries_prints_one_line(monkeypatch, capsys):
     monkeypatch.setattr(entry, "FIRST_LINE", progress.FIRST_LINE)
     assert entry.main() == 130
     err = capsys.readouterr().err
-    assert err.splitlines() == ["interrupted while loading PyTorch: nothing was read or written"]
+    assert err.splitlines() == ["starting: loading PyTorch",
+                                "interrupted while loading PyTorch: nothing was read or written"]
 
 
 def test_ctrl_c_during_parallel_requests_names_the_requests_in_flight(monkeypatch, capsys):
@@ -227,3 +228,58 @@ def test_ctrl_c_during_parallel_requests_names_the_requests_in_flight(monkeypatc
     assert counts and counts[0] >= 1 and counts == sorted(counts, reverse=True) and len(set(counts)) >= 2
     assert notes[-1].startswith("interrupted: all requests in flight finished")
     assert sorted(started) == sorted(finished) and len(started) < 40  # nothing left running, rest skipped
+
+
+def test_entry_point_prints_its_first_line_before_loading_any_library(monkeypatch, capsys):
+    import types
+
+    from b2_active_learning import entry
+
+    seen = []
+
+    def import_module(name):  # the first heavy import: what has the user seen by now?
+        seen.append(capsys.readouterr().err)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(entry, "importlib", types.SimpleNamespace(import_module=import_module))
+    monkeypatch.setattr(progress, "FIRST_LINE", __import__("threading").Event())
+    monkeypatch.setattr(entry, "FIRST_LINE", progress.FIRST_LINE)
+    entry.main()
+    assert seen and seen[0].splitlines()[:1] == ["starting: loading PyTorch"]
+
+
+def test_percent_never_rounds_up_to_100_before_the_count_reaches_the_total(capsys):
+    with progress.Progress("upload pool", 1000, "images", interval=60) as p:
+        p.set(999)
+        p.done()
+    p = progress.Progress("upload pool", 1000, "images", interval=60)
+    p.set(1000)
+    p.done()
+    done = [l for l in capsys.readouterr().err.splitlines() if "done" in l]
+    assert "999/1000 images (99%) done" in done[0], done
+    assert "1000/1000 images (100%) done" in done[1], done
+
+
+def test_select_and_report_announce_each_phase_with_its_size_before_running_it(tmp_path, capsys):
+    from test_pipeline_offline import COLL, CPU, MODEL, TINY, make_pool
+
+    store = B2Store(FakeS3(), "bucket", pipeline.run_prefix("announce"), Ledger(tmp_path / "l.jsonl"))
+    pipeline.upload_pool(store, make_pool(tmp_path / "pool"), COLL)
+    pipeline.embed_collection(store, COLL, MODEL, TINY, CPU)
+    capsys.readouterr()
+    pipeline.select_round(store, COLL, MODEL, "round-001", 4)
+    labels = {f"img-{i:02d}.png": str(i % 3) for i in range(12)}
+    pipeline.report_round(store, COLL, MODEL, "round-001", labels, trials=20)
+    err = capsys.readouterr().err.splitlines()
+
+    def first(prefix):
+        return next(i for i, l in enumerate(err) if l.startswith(prefix))
+
+    # each staged step says what it will do before doing it
+    assert "farthest-point sampling" in err[first("select: starting")]
+    assert "random baseline" in err[first("report: starting")]
+    # the inner phases name their known size before they run
+    fps = first("select: farthest-point sampling: 4 picks from 12 candidates")
+    assert fps < first("select: done")
+    rnd = first("report: random baseline: 20 trials of 4 images from 12 labeled candidates")
+    assert rnd < first("report: done")
