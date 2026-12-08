@@ -5,8 +5,7 @@ so the model is a small ResNet-18 trained FROM SCRATCH on the pool itself with
 lightly's SimCLR transform, projection head and NT-Xent loss. Labels are never
 used. After training, every image is embedded as the 128-dimensional output of
 the projection head (the space the NT-Xent loss shapes with cosine similarity),
-averaged over the 8 flips and 90-degree rotations of the image, which the
-training augmentations already treat as the same image.
+averaged over the views allowed by the orientation mode.
 
 Checkpoints are loaded with torch.load(weights_only=True), so a checkpoint
 carrying pickled code is rejected instead of executed.
@@ -31,6 +30,8 @@ from .errors import ConfigError, DeviceError, UnsafeInputError
 from .progress import Progress
 
 MODEL_NAMES = ("simclr-resnet18",)
+ORIENTATIONS = ("free", "upright")
+DEFAULT_ORIENTATION = "free"
 FEATURE_DIM = 512  # ResNet-18 backbone output
 EMBEDDING_DIM = 128  # projection head output: the stored embedding
 IMAGENET_NORM = {"mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225]}
@@ -44,6 +45,7 @@ class TrainConfig:
     image_size: int = 64
     temperature: float = 0.5
     seed: int = 0
+    orientation: str = DEFAULT_ORIENTATION
 
 
 class SimCLRModel(nn.Module):
@@ -98,18 +100,18 @@ class _Views(torch.utils.data.Dataset):
         return self.transform(self.images[i])
 
 
-def ssl_transform(image_size: int) -> SimCLRTransform:
-    # lightly's SimCLR transform (its default color jitter and grayscale, which keep the model
-    # from matching views by color alone) adjusted for small overhead or inspection images:
-    # flips and 90-degree rotations, since such frames have no fixed "up"; no blur, since
-    # 64 px images have little detail to spare.
+def ssl_transform(image_size: int, orientation: str = DEFAULT_ORIENTATION) -> SimCLRTransform:
+    # Free orientation allows vertical flips and 90-degree rotations for images with no fixed up.
+    # Keep color jitter and grayscale so the model cannot match views by color alone.
+    # Skip blur because 64 px images have little detail to spare.
+    vertical_and_rotation_prob = 0.5 if orientation == "free" else 0.0
     return SimCLRTransform(
         input_size=image_size,
         min_scale=0.2,
         gaussian_blur=0.0,
-        vf_prob=0.5,
+        vf_prob=vertical_and_rotation_prob,
         hf_prob=0.5,
-        rr_prob=0.5,
+        rr_prob=vertical_and_rotation_prob,
         normalize=IMAGENET_NORM,
     )
 
@@ -148,7 +150,7 @@ def train_simclr(images, cfg: TrainConfig, device: torch.device) -> SimCLRModel:
     batch = min(batch, len(images))
     gen = torch.Generator().manual_seed(cfg.seed)
     loader = torch.utils.data.DataLoader(
-        _Views(images, ssl_transform(cfg.image_size)),
+        _Views(images, ssl_transform(cfg.image_size, orientation=cfg.orientation)),
         batch_size=batch, shuffle=True, drop_last=len(images) > batch, generator=gen, num_workers=0,
     )
     criterion = NTXentLoss(temperature=cfg.temperature)
@@ -195,29 +197,31 @@ def train_simclr(images, cfg: TrainConfig, device: torch.device) -> SimCLRModel:
 
 
 def embed_images(model: SimCLRModel, images, device: torch.device, image_size: int,
-                 batch_size: int = 0) -> np.ndarray:
-    """Projection-head embeddings (N, 128) float32, averaged over the 8 flips/rotations.
+                 batch_size: int = 0, *, orientation: str = DEFAULT_ORIENTATION) -> np.ndarray:
+    """Average float32 projection-head embeddings (N, 128) over the orientation's views.
 
-    Progress counts image views (8 per image) and advances after every view of every
-    batch; batches are 256 images on a GPU and 64 on CPU, so it moves every few seconds.
+    Each rotation contributes the original and its horizontal flip. Upright uses only
+    zero turns. Progress advances after every view of every batch.
     """
     batch_size = batch_size or (64 if device.type == "cpu" else 256)
+    rotations = range(4) if orientation == "free" else range(1)
+    view_count = 2 * len(rotations)
     tf = T.Compose([T.Resize((image_size, image_size)), T.ToTensor(), T.Normalize(**IMAGENET_NORM)])
     model.eval()
     out = []
     batches = (len(images) + batch_size - 1) // batch_size
-    with Progress("embed", len(images) * 8, "image views") as progress:
+    with Progress("embed", len(images) * view_count, "image views") as progress:
         with torch.no_grad():
             for b, i in enumerate(range(0, len(images), batch_size)):
                 chunk = images[i:i + batch_size]
                 x = torch.stack([tf(im) for im in chunk]).to(device)
                 total = 0
-                for turns in range(4):
+                for turns in rotations:
                     for flip in (False, True):
                         v = torch.rot90(x, turns, (2, 3))
                         total = total + model(torch.flip(v, (3,)) if flip else v).float()
                         progress.update(len(chunk), f"batch {b + 1}/{batches}")
-                out.append((total / 8).cpu().numpy())
+                out.append((total / view_count).cpu().numpy())
         progress.done()
     return np.concatenate(out).astype(np.float32) if out else np.zeros((0, EMBEDDING_DIM), np.float32)
 

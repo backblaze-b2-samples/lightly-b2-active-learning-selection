@@ -4,13 +4,16 @@ import _thread
 import io
 import json
 import time
+from dataclasses import replace
 
 import pytest
 import torch
 from fakes import FakeS3
+from lightly.transforms.rotation import RandomRotate
+from lightly.transforms.torchvision_v2_compatibility import torchvision_transforms as T
 from PIL import Image
 
-from b2_active_learning import model, pipeline, shards
+from b2_active_learning import cli, model, pipeline, shards
 from b2_active_learning.errors import PoolError, PrefixInUseError
 from b2_active_learning.storage import B2Store, Ledger
 
@@ -34,6 +37,44 @@ def store(tmp_path):
 
 def test_new_run_prefix():
     assert pipeline.run_prefix("test-nonce") == "lightly-b2-active-learning-selection/test-nonce/"
+
+
+@pytest.mark.parametrize("orientation, probability", [("free", 0.5), ("upright", 0.0)])
+def test_orientation_training_augmentations(orientation, probability):
+    for view in model.ssl_transform(32, orientation=orientation).transforms:
+        transforms = {type(transform): transform for transform in view.transform.transforms}
+        assert transforms[T.RandomHorizontalFlip].p == 0.5
+        assert transforms[T.RandomVerticalFlip].p == probability
+        assert transforms[RandomRotate].prob == probability
+        assert transforms[RandomRotate].angle == 90
+
+
+def test_upright_orientation_is_saved_and_reused(tmp_path, store, monkeypatch, capsys):
+    pipeline.upload_pool(store, make_pool(tmp_path / "pool", n=4), COLL)
+    cfg = replace(TINY, orientation="upright")
+    base = pipeline.emb_prefix(COLL, MODEL)
+
+    pipeline.embed_collection(store, COLL, MODEL, cfg, CPU)
+    data = store.get(base + "checkpoint.pt")
+    checkpoint = torch.load(io.BytesIO(data), weights_only=True)
+    assert checkpoint["train_config"]["orientation"] == "upright"
+    assert json.loads(store.get(base + "index.json"))["train_config"]["orientation"] == "upright"
+    assert "embed: starting (8 image views)" in capsys.readouterr().err
+
+    monkeypatch.setattr(cli, "_store", lambda args: store)
+    command = ["embed", "--collection", COLL, "--device", "cpu", "--reuse-checkpoint"]
+    for flags in ([], ["--orientation", "upright"]):
+        assert cli.main(command + flags) == 0
+        assert json.loads(store.get(base + "index.json"))["train_config"]["orientation"] == "upright"
+        assert "embed: starting (8 image views)" in capsys.readouterr().err
+
+    index = store.get(base + "index.json")
+    version_count = len(store.client.versions)
+    assert cli.main(command + ["--orientation", "free"]) == 2
+    errors = [line for line in capsys.readouterr().err.splitlines() if line.startswith("error:")]
+    assert len(errors) == 1 and "--orientation free" in errors[0] and "upright" in errors[0]
+    assert len(store.client.versions) == version_count
+    assert store.get(base + "index.json") == index
 
 
 def test_full_flow_two_rounds_then_exact_cleanup(tmp_path, store):

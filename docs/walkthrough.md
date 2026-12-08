@@ -68,7 +68,8 @@ uv run lightly-b2-select embed --nonce "$NONCE" --collection eurosat --epochs 10
 
 This downloads the pool, trains a SimCLR model from scratch on it (no pretrained weights),
 uploads the checkpoint, and writes one embedding per image. A pool of a few hundred images
-needs more epochs than the default 30.
+needs more epochs than the default 30. EuroSAT uses the default `--orientation free`. For
+your own images with a fixed up direction, add `--orientation upright`.
 
 Expected: each phase starts with a line naming its size, training shows epoch, batch and loss,
 and the run ends with:
