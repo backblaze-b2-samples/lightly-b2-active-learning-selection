@@ -46,77 +46,78 @@ once (about 95 MB; 2 to 4 minutes on our connections), with progress.
 ## Expected output
 
 From `make demo` on an Apple M4 Max (MPS), about 6 to 7 minutes end to end (the first run also
-downloads EuroSAT). Progress lines repeat every 2 seconds; most are trimmed here.
+downloads EuroSAT). `<nonce>` stands for the run's nonce. Progress lines repeat every 2 seconds;
+most are trimmed here.
 
 ```text
+starting: loading PyTorch
 starting: loading torchvision [2s]
-starting: checking that the run prefix in B2 is unused [6s]
-starting: checking that the run prefix in B2 is unused [8s]
+starting: checking that the run prefix in B2 is unused [4s]
 run: nonce <nonce>, 3000 EuroSAT images, budget 10, device mps
-upload pool: 54/3000 images (2%) [2s]
-upload pool: 1651/3000 images (55%) [45s]
-upload pool: 2999/3000 images (100%) [87s]
-upload pool: 3000/3000 images (100%) done [87s]
+upload pool: starting (3000 images)
+upload pool: 39/3000 images (1%) [2s]
+upload pool: 1525/3000 images (50%) [51s]
+upload pool: 2999/3000 images (99%) [102s]
+upload pool: 3000/3000 images (100%) done [102s]
 list pool: starting
 list pool: 2000 objects listed [2s]
-list pool: 3000 objects listed done (3000 images) [4s]
-download pool: 155/3000 images (5%) [2s]
-download pool: 1572/3000 images (52%) [14s]
-download pool: 2999/3000 images (100%) [26s]
+list pool: 3000 objects listed done (3000 images) [2s]
+download pool: starting (3000 images)
+download pool: 174/3000 images (5%) [2s]
+download pool: 1592/3000 images (53%) [14s]
 download pool: 3000/3000 images (100%) done [26s]
+decode pool: starting (3000 images)
 decode pool: 3000/3000 images (100%) done [0s]
 train: SimCLR from scratch on 3000 images, device mps
-train SimCLR: 0/30 epochs (0%) epoch 1/30 batch 5/11 optimizer step, loss 6.1518 [2s]
-train SimCLR: 15/30 epochs (50%) epoch 16/30 batch 4/11 view 1 forward stem, loss 5.4231 [67s]
-train SimCLR: 29/30 epochs (97%) epoch 30/30 batch 8/11 optimizer step, loss 5.2680 [132s]
-train SimCLR: 30/30 epochs (100%) done [133s]
-upload embeddings/eurosat/simclr-resnet18/checkpoint.pt: 4.1/46.1 MB (9%) [2s]
-upload embeddings/eurosat/simclr-resnet18/checkpoint.pt: 35.0/46.1 MB (76%) [6s]
-upload embeddings/eurosat/simclr-resnet18/checkpoint.pt: 46.1/46.1 MB (100%) [8s]
-upload embeddings/eurosat/simclr-resnet18/checkpoint.pt: 46.1/46.1 MB (100%) done [8s]
-embed: 12288/24000 image views (51%) batch 6/12 [2s]
-embed: 24000/24000 image views (100%) batch 12/12 [4s]
+train SimCLR: starting (30 epochs)
+train SimCLR: 0/30 epochs (0%) epoch 1/30 batch 5/11 backward projection_head, loss 6.1518 [2s]
+train SimCLR: 16/30 epochs (53%) epoch 17/30 batch 4/11 view 1 forward stem, loss 5.5363 [73s]
+train SimCLR: 29/30 epochs (96%) epoch 30/30 batch 10/11 done, loss 5.2554 [136s]
+train SimCLR: 30/30 epochs (100%) done [137s]
+upload embeddings/eurosat/simclr-resnet18/checkpoint.pt: starting (46.1 MB)
+upload embeddings/eurosat/simclr-resnet18/checkpoint.pt: 28.6/46.1 MB (62%) [4s]
+upload embeddings/eurosat/simclr-resnet18/checkpoint.pt: 46.1/46.1 MB (100%) done [7s]
+embed: starting (24000 image views)
+embed: 14080/24000 image views (58%) batch 7/12 [2s]
 embed: 24000/24000 image views (100%) done [4s]
-upload embeddings/eurosat/simclr-resnet18/shard-00000.parquet: 0.8/0.8 MB (100%) done [2s]
-write shards: 1/3 shards (33%) [2s]
-upload embeddings/eurosat/simclr-resnet18/shard-00001.parquet: 0.8/0.8 MB (100%) done [1s]
+write shards: starting (3 shards)
+upload embeddings/eurosat/simclr-resnet18/shard-00000.parquet: 0.8/0.8 MB (100%) done [0s]
+upload embeddings/eurosat/simclr-resnet18/shard-00001.parquet: 0.8/0.8 MB (100%) done [0s]
 upload embeddings/eurosat/simclr-resnet18/shard-00002.parquet: 0.8/0.8 MB (100%) done [0s]
-write shards: 3/3 shards (100%) done [3s]
+write shards: 3/3 shards (100%) done [1s]
 embed: 3000 embeddings in 3 shard(s)
-select: starting
+select: starting: reads the embeddings, picks the subset by farthest-point sampling, writes subset.parquet and manifest.json
 download embeddings/eurosat/simclr-resnet18/shard-00000.parquet: 0.8/0.8 MB (100%) done [1s]
 download embeddings/eurosat/simclr-resnet18/shard-00001.parquet: 0.8/0.8 MB (100%) done [0s]
 download embeddings/eurosat/simclr-resnet18/shard-00002.parquet: 0.8/0.8 MB (100%) done [0s]
 select: listing earlier rounds [2s]
-select: writing subset.parquet [4s]
+select: farthest-point sampling: 10 picks from 3000 candidates
+select: writing manifest.json [10s]
 select: 10 of 3000 candidate images (0 already selected in earlier rounds)
-select: done [5s]
-report: starting
+select: done [11s]
+report: starting: reads the embeddings and the subset, compares class coverage with a random baseline when labels are given, writes the report
 download embeddings/eurosat/simclr-resnet18/shard-00000.parquet: 0.8/0.8 MB (100%) done [0s]
 download embeddings/eurosat/simclr-resnet18/shard-00001.parquet: 0.8/0.8 MB (100%) done [0s]
 download embeddings/eurosat/simclr-resnet18/shard-00002.parquet: 0.8/0.8 MB (100%) done [0s]
 report: listing earlier rounds [2s]
-report: done [4s]
-check links: 7/10 links (70%) [2s]
-check links: 9/10 links (90%) [10s]
-check links: 9/10 links (90%) [18s]
-check links: 10/10 links (100%) done [20s]
-download embeddings/eurosat/simclr-resnet18/shard-00002.parquet: 0.8/0.8 MB (100%) done [1s]
-download embeddings/eurosat/simclr-resnet18/shard-00000.parquet: 0.8/0.8 MB (100%) done [1s]
-download embeddings/eurosat/simclr-resnet18/shard-00001.parquet: 0.8/0.8 MB (100%) done [1s]
-read back: 57/3008 objects (2%) [2s]
-download embeddings/eurosat/simclr-resnet18/checkpoint.pt: 15.7/46.1 MB (34%) [2s]
-download embeddings/eurosat/simclr-resnet18/checkpoint.pt: 39.8/46.1 MB (86%) [4s]
+report: random baseline: 1000 trials of 10 images from 3000 labeled candidates
+report: done [8s]
+check links: starting (10 links)
+check links: 10/10 links (100%) done [2s]
+read back: starting (3008 objects)
+download embeddings/eurosat/simclr-resnet18/checkpoint.pt: starting (46.1 MB)
+read back: 69/3008 objects (2%) [2s]
 download embeddings/eurosat/simclr-resnet18/checkpoint.pt: 46.1/46.1 MB (100%) done [5s]
-read back: 1533/3008 objects (51%) [30s]
-read back: 2935/3008 objects (98%) [57s]
+read back: 1547/3008 objects (51%) [30s]
 read back: 3008/3008 objects (100%) done [58s]
 verify: 3008 objects read back, bytes and SHA-256 match; 10 manifest links resolve
 cleanup: starting
-cleanup: listing what this run wrote: 3000 versions listed [2s]
-cleanup: deleting 3008 object versions [6s]
-cleanup: listing the run prefix again: 0 versions listed [10s]
-cleanup: done [11s]
+cleanup: listing what this run wrote: 2000 versions listed [2s]
+cleanup: listing what this run wrote: 3000 current objects listed [6s]
+cleanup: deleting 3008 object versions [12s]
+cleanup: deleting: 1800/3008 object versions deleted [14s]
+cleanup: listing the run prefix again: 0 versions listed [16s]
+cleanup: done [23s]
 cleanup: deleted 3008 object versions this run wrote; left under the run prefix: 0 versions, 0 delete markers, 0 objects
 selection report: collection eurosat, round round-001, model simclr-resnet18
   pool size:               3000 images (3000 not selected in earlier rounds)
