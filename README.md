@@ -7,8 +7,9 @@ labelers a manifest of download links. The pool, the embeddings and every select
 [Backblaze B2 Cloud Storage](https://www.backblaze.com/sign-up/ai-cloud-storage?utm_source=github&utm_medium=referral&utm_campaign=ai_artifacts&utm_content=b2ai-lightly-active-learning-selection) through boto3 and the S3-compatible API.
 
 Teams that collect camera frames from robots, vehicles or inspection lines end up with far more
-images than they can label. The loop here works on any folder of unlabeled images: put the pool in
-B2, embed it, select a diverse subset, label it, repeat. The demo uses EuroSAT satellite tiles
+images than they can label. Upload a folder of supported unlabeled images to B2, embed it with
+the orientation mode that fits your images, then select a diverse subset to label and repeat.
+The demo uses EuroSAT satellite tiles
 because they come with class labels, which lets the sample measure how many classes a selection
 covers.
 
@@ -174,12 +175,18 @@ The step commands in order (upload, embed, select, report, a second round, verif
 each with its expected result, are in [docs/walkthrough.md](docs/walkthrough.md); for your own
 images, pass your folder as `--source` and your own `--collection` name.
 
+`embed` and `demo` accept `--orientation free` (the training default) for images with no fixed
+up, such as satellite tiles. It uses vertical flips and 90-degree rotations in training and
+averages eight views per image. Use `--orientation upright` for street photos, product photos,
+and documents where up matters. It keeps horizontal flips and averages two views per image.
+
 The next round (`--round round-002`) never re-selects images chosen in earlier rounds, where
 earlier means a round name that sorts before it (`round-001` before `round-002`); selecting or
 reporting `round-001` again after `round-002` exists gives the same baseline as before. After new
-frames land in the pool, `embed --reuse-checkpoint` embeds them with the stored model instead of
-training again. For pools of a few hundred images, raise `--epochs` (the 200-image test uses
-`--epochs 100 --batch-size 64`): with the default 30 epochs, one 200-image pool covered 6 classes
+frames land in the pool, `embed --reuse-checkpoint` embeds them with the stored model and its
+saved orientation. If you pass `--orientation`, it must match the saved mode. Checkpoints
+saved before this option use `free`. For pools of a few hundred images, raise `--epochs` (the
+200-image test uses `--epochs 100 --batch-size 64`): with the default 30 epochs, one 200-image pool covered 6 classes
 against a random mean of 6.6. Run any command with `--help` for its options (`--device`, `--epochs`,
 `--expires` for link lifetime, `--pca-dims`).
 
@@ -202,8 +209,8 @@ reports/<round>.json                                pool size, subset size, clas
 2. **Embed.** No pretrained weights: Lightly ships none under a permissive license, so the CLI
    trains a ResNet-18 from scratch on the pool itself with Lightly's SimCLR transform,
    projection head and NT-Xent loss (labels are never used; progress shows epoch, batch and
-   loss). Each image is then embedded as the 128-number projection output, averaged over its 8
-   flips and 90-degree rotations. The checkpoint and the Parquet shards go back to B2 with
+   loss). Each image is then embedded as the 128-number projection output, averaged over the
+   views for its orientation mode. The checkpoint and the Parquet shards go back to B2 with
    `put_object`; `index.json` is written last, so an interrupted run never leaves a half-written
    set that a later step would use.
 3. **Select.** This sample's own farthest-point sampling code (`selection.py`, not part of

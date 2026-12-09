@@ -15,6 +15,7 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
   `embed`, `select`, `report`, `verify`, `cleanup`, `demo`); the steps live in
   `src/b2_active_learning/pipeline.py`.
 - Extension points: a new backbone goes in `model.py` (`MODEL_NAMES`, `build_model`); a new
+  augmentation or embedding view goes in `model.py` (`ssl_transform`, `embed_images`); a new
   selection strategy in `selection.py` (called from `pipeline.select_round`); a new output
   next to the others in `pipeline.py` (layout in its module docstring); new image formats in
   `images.IMAGE_EXTENSIONS`.
@@ -76,7 +77,7 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
   and objects of 512 KiB or more (the checkpoint, embedding shards) show byte progress (`storage._CountingBody`,
   `storage._read_body`). Inside one slow step the text still changes: training reports the
   forward and backward pass per ResNet stage (`model.attach_stage_notes`), and embedding counts
-  image views after every one of the 8 views (64-image batches on CPU).
+  image views after each view (8 per image in `free`, 2 in `upright`, 64-image batches on CPU).
 - Expected failures raise an `errors.SampleError` subclass; the CLI prints one line and exits
   with its code: 2 usage, 3 configuration, 4 B2 access, 5 missing or empty pool or embeddings,
   6 dataset download or checksum, 7 device, 8 nonce already used, 9 unsafe checkpoint,

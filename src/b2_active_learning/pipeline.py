@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from . import dataset, images, model, selection, shards
-from .errors import ConfigError, PoolError, PrefixInUseError, VerificationError
+from .errors import ConfigError, PoolError, PrefixInUseError, UsageError, VerificationError
 from .parallel import run_parallel
 from .progress import Progress, log, stage_note, staged, startup_step
 from .storage import USER_AGENT_EXTRA, B2Store, Ledger, sha256_hex
@@ -153,12 +153,17 @@ def load_pool(store: B2Store, collection: str, image_size: int, workers: int = 3
 
 def embed_collection(store: B2Store, collection: str, model_name: str, cfg: model.TrainConfig,
                      device, reuse_checkpoint: bool = False,
-                     shard_rows: int = DEFAULT_SHARD_ROWS) -> dict:
+                     shard_rows: int = DEFAULT_SHARD_ROWS, *, expected_orientation: str | None = None) -> dict:
     """Train SimCLR on the pool (or reuse the stored checkpoint), embed it, write shards + index."""
-    names, keys, shas, ims = load_pool(store, collection, cfg.image_size)
     base = emb_prefix(collection, model_name)
+    image_size = cfg.image_size
     if reuse_checkpoint:
         net, cfg = model.load_checkpoint(store.get(base + "checkpoint.pt"), model_name)
+        if expected_orientation is not None and expected_orientation != cfg.orientation:
+            raise UsageError(f"--orientation {expected_orientation} does not match the checkpoint orientation "
+                             f"{cfg.orientation!r}. Omit --orientation to use the saved mode.")
+    names, keys, shas, ims = load_pool(store, collection, image_size)
+    if reuse_checkpoint:
         net = net.to(device)
         log("embed: reusing the stored checkpoint (no training)")
         ckpt = {"key": store.full(base + "checkpoint.pt")}
@@ -166,7 +171,7 @@ def embed_collection(store: B2Store, collection: str, model_name: str, cfg: mode
         log(f"train: SimCLR from scratch on {len(ims)} images, device {device.type}")
         net = model.train_simclr(ims, cfg, device)
         ckpt = store.put(base + "checkpoint.pt", model.checkpoint_bytes(net, cfg, model_name))
-    emb = model.embed_images(net, ims, device, cfg.image_size)
+    emb = model.embed_images(net, ims, device, cfg.image_size, orientation=cfg.orientation)
     shard_list = []
     with Progress("write shards", (len(names) + shard_rows - 1) // shard_rows, "shards") as progress:
         for n, i in enumerate(range(0, len(names), shard_rows)):

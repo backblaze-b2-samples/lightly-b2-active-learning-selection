@@ -37,7 +37,8 @@ def _train_cfg(args) -> model.TrainConfig:
     if args.epochs < 1 or args.batch_size == 1 or args.batch_size < 0 or args.image_size < 16:
         raise ConfigError("--epochs must be >= 1, --batch-size 0 (auto) or >= 2, --image-size >= 16")
     return model.TrainConfig(epochs=args.epochs, batch_size=args.batch_size,
-                             image_size=args.image_size, seed=args.seed)
+                             image_size=args.image_size, seed=args.seed,
+                             orientation=args.orientation or model.DEFAULT_ORIENTATION)
 
 
 def _expires(value: str) -> int:
@@ -65,7 +66,8 @@ def cmd_embed(args):
     store = _store(args)
     device = model.pick_device(args.device)
     pipeline.embed_collection(store, pipeline.check_name(args.collection, "--collection"), args.model,
-                              _train_cfg(args), device, reuse_checkpoint=args.reuse_checkpoint)
+                              _train_cfg(args), device, reuse_checkpoint=args.reuse_checkpoint,
+                              expected_orientation=args.orientation)
 
 
 def cmd_select(args):
@@ -158,6 +160,8 @@ def _training(p, epochs: int, with_model: bool = True):
     p.add_argument("--batch-size", type=int, default=0,
                    help="training batch size (default 0 = auto: min(256, max(32, pool size / 4)))")
     p.add_argument("--image-size", type=int, default=64, help="images are resized to this square size")
+    p.add_argument("--orientation", choices=model.ORIENTATIONS, default=None,
+                   help="free for images with no fixed up (training default), upright to preserve vertical orientation")
     p.add_argument("--seed", type=int, default=0)
 
 
@@ -185,7 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--collection", required=True)
     _training(p, epochs=30)
     p.add_argument("--reuse-checkpoint", action="store_true",
-                   help="embed with the stored checkpoint instead of training again")
+                   help="embed using the stored checkpoint; an explicit --orientation must match its saved mode")
     p.set_defaults(func=cmd_embed)
 
     p = sub.add_parser("select", help="farthest-point sampling; writes subset.parquet and a presigned manifest")

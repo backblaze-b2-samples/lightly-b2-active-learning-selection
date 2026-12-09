@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from b2_active_learning import cli
 from b2_active_learning.cli import main
 from b2_active_learning.config import load_config
 from b2_active_learning.errors import ConfigError
@@ -17,6 +18,41 @@ GOOD = {
     "B2_REGION": "zz-test-001",
 }
 SRC = Path(__file__).resolve().parents[1] / "src" / "b2_active_learning"
+
+
+@pytest.mark.parametrize("command", [["embed", "--collection", "photos"], ["demo"]])
+@pytest.mark.parametrize("flags, expected", [([], "free"), (["--orientation", "upright"], "upright")])
+def test_cli_orientation_reaches_pipeline(command, flags, expected, monkeypatch):
+    orientations = []
+
+    def embed(store, collection, model_name, cfg, device, **kwargs):
+        orientations.append(cfg.orientation)
+
+    def demo(store, workdir, nonce, images, budget, cfg, *args):
+        orientations.append(cfg.orientation)
+        return {}
+
+    monkeypatch.setattr(cli, "_store", lambda args: None)
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(GOOD))
+    monkeypatch.setattr(cli, "make_s3_client", lambda cfg: None)
+    monkeypatch.setattr(cli.pipeline, "embed_collection", embed)
+    monkeypatch.setattr(cli.pipeline, "run_demo", demo)
+    monkeypatch.setattr(cli.pipeline, "format_report", lambda report: "")
+
+    assert main([*command, "--device", "cpu", *flags]) == 0
+    assert orientations == [expected]
+
+
+@pytest.mark.parametrize("command", [["embed", "--collection", "photos"], ["demo"]])
+def test_cli_orientation_parser_leaves_omitted_mode_unset(command):
+    assert cli.build_parser().parse_args(command).orientation is None
+
+
+def test_cli_orientation_rejects_unknown_mode(capsys):
+    with pytest.raises(SystemExit) as error:
+        main(["embed", "--collection", "photos", "--orientation", "sideways"])
+    assert error.value.code == 2
+    assert "invalid choice: 'sideways'" in capsys.readouterr().err
 
 
 def test_missing_vars_are_named_without_values():

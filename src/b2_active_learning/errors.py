@@ -9,6 +9,12 @@ class SampleError(Exception):
     exit_code = 1
 
 
+class UsageError(SampleError):
+    """The requested command options cannot be used together."""
+
+    exit_code = 2
+
+
 class ConfigError(SampleError):
     """Missing or invalid configuration (env vars, flags)."""
 

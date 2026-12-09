@@ -44,6 +44,15 @@ def test_checkpoint_round_trip():
     assert all(torch.equal(a[k], b[k]) for k in a)
 
 
+def test_checkpoint_with_no_orientation_defaults_to_free():
+    name = "simclr-resnet18"
+    net = model.build_model(name)
+    buf = io.BytesIO()
+    torch.save({"model_name": name, "train_config": {"epochs": 1}, "state_dict": net.state_dict()}, buf)
+    _, cfg = model.load_checkpoint(buf.getvalue(), name)
+    assert cfg.orientation == "free"
+
+
 def test_checkpoint_for_another_model_is_rejected():
     buf = io.BytesIO()
     torch.save({"model_name": "other", "state_dict": {}}, buf)

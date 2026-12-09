@@ -4,6 +4,7 @@ import re
 import time
 
 import numpy as np
+import pytest
 import torch
 from fakes import FakeS3
 from PIL import Image
@@ -98,6 +99,34 @@ def test_embedding_counter_advances_after_every_view_inside_a_batch(monkeypatch,
     counts = [int(re.search(r": (\d+)/32 image views", l).group(1))
               for l in lines(capsys.readouterr().err, "embed")]
     assert counts == sorted(counts) and len(set(counts)) >= 4 and counts[-1] == 32
+
+
+@pytest.mark.parametrize("orientation, view_count", [("free", 8), ("upright", 2)])
+def test_embedding_orientation_views_and_progress(orientation, view_count, capsys):
+    class CornerProbe(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.views = 0
+
+        def forward(self, x):
+            self.views += 1
+            return x[:, :1, 0, 0]
+
+    image = Image.new("RGB", (16, 16))
+    image.putpixel((0, 0), (255, 0, 0))
+    probe = CornerProbe()
+    embeddings = model.embed_images(
+        probe, [image, image.transpose(Image.Transpose.ROTATE_90)], torch.device("cpu"),
+        16, orientation=orientation,
+    )
+    assert probe.views == view_count
+    err = capsys.readouterr().err
+    assert f"embed: starting ({2 * view_count} image views)" in err
+    assert f"embed: {2 * view_count}/{2 * view_count} image views (100%) done" in err
+    if orientation == "free":
+        np.testing.assert_allclose(embeddings[0], embeddings[1], atol=1e-6)
+    else:
+        assert embeddings[0, 0] > embeddings[1, 0]
 
 
 def test_training_progress_text_changes_inside_one_step(monkeypatch):
