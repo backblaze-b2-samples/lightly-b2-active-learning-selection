@@ -31,7 +31,6 @@ from .storage import USER_AGENT_EXTRA, B2Store, Ledger, sha256_hex
 
 REPO = "lightly-b2-active-learning-selection"
 RUN_ROOT = f"{REPO}/"
-LEGACY_RUN_ROOT = f"create-sample/{REPO}/"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 NONCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$")
 DEFAULT_EXPIRES = 24 * 3600
@@ -55,14 +54,9 @@ def new_nonce() -> str:
     return f"{stamp}-{hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:4]}"
 
 
-def run_prefix(nonce: str, ledger: Ledger | None = None) -> str:
+def run_prefix(nonce: str) -> str:
     if not NONCE_RE.match(nonce or ""):
         raise ConfigError("--nonce must be 4-64 characters of letters, digits, '.', '_' or '-'")
-    if ledger is not None:
-        legacy_prefix = f"{LEGACY_RUN_ROOT}{nonce}/"
-        keys = ledger.keys()
-        if keys and all(key.startswith(legacy_prefix) for key in keys):
-            return legacy_prefix
     return f"{RUN_ROOT}{nonce}/"
 
 
@@ -438,10 +432,9 @@ def cleanup(store: B2Store, ledger: Ledger) -> dict:
 
 def _cleanup(store: B2Store, ledger: Ledger, stage: Progress) -> dict:
     pairs = ledger.versions()
-    run_scoped = any(
-        NONCE_RE.fullmatch(store.prefix[len(root):-1])
-        for root in (RUN_ROOT, LEGACY_RUN_ROOT)
-        if store.prefix.startswith(root)
+    run_scoped = (
+        store.prefix.startswith(RUN_ROOT)
+        and NONCE_RE.fullmatch(store.prefix[len(RUN_ROOT):-1]) is not None
     )
     left_alone = []
     attempts = ledger.intent_times()

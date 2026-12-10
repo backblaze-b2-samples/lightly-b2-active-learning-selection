@@ -51,8 +51,7 @@ subset table, a manifest of presigned links for labelers, and a class-coverage r
   (`demo` refuses a used one; the step commands with `--nonce` continue that run), and clean up
   only the exact object versions recorded in that run's ledger
   (`.local/runs/<nonce>/ledger.jsonl`, `storage.Ledger`, `pipeline.cleanup`), confirmed by a
-  versions listing of the run prefix. Existing runs use their legacy prefix when all keys
-  in the nonce's ledger belong to it. Normal use writes under `--prefix` (default: none).
+  versions listing of the run prefix. Normal use writes under `--prefix` (default: none).
   No bucket, lifecycle, CORS or key changes.
 
 ## Conventions

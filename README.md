@@ -164,12 +164,10 @@ The B2 commands (`upload`, `embed`, `select`, `report`, `verify`, `cleanup`) tak
 what they write; `prepare-eurosat` and `demo` do not. `prepare-eurosat --out` must be a new or
 empty folder, or a pool that `prepare-eurosat` built itself (its `pool.json` carries the tool's
 marker); any other folder is refused untouched, and the pool is built in a fresh temporary folder
-beside it. `--nonce N` instead works inside the test
-run prefix `lightly-b2-active-learning-selection/N/` with the ledger
-`.local/runs/N/ledger.jsonl`: on these commands it continues that run (a later `cleanup --nonce N`
-removes everything the run wrote). Older kept demos still work with `verify --nonce N` and
-`cleanup --nonce N` using their original prefix from the ledger. Only `demo` refuses a nonce
-that was already used.
+beside it. Use `--nonce <nonce>` to continue a run under
+`lightly-b2-active-learning-selection/<nonce>/` with the ledger `.local/runs/<nonce>/ledger.jsonl`.
+A later `cleanup --nonce <nonce>` removes the versions the run wrote. Only `demo` refuses a
+nonce that was already used.
 
 The step commands in order (upload, embed, select, report, a second round, verify, cleanup),
 each with its expected result, are in [docs/walkthrough.md](docs/walkthrough.md); for your own
