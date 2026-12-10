@@ -1,4 +1,5 @@
-# Every target runs inside the uv-managed environment of this repo; nothing is installed globally.
+# Every target except install runs inside the uv-managed environment of this repo.
+# install puts the lightly-b2-select command on your PATH (uv tool install --editable .).
 # NONCE: test/demo run id under lightly-b2-active-learning-selection/<nonce>/.
 # Defaults to a fresh <UTC time>-<4 hex>. KEEP=1: keep demo objects.
 # DEVICE: auto (default), mps, cuda or cpu for training and embedding. ALL=1: verify lists every object.
@@ -7,10 +8,13 @@ KEEP ?=
 DEVICE ?=
 ALL ?=
 
-.PHONY: setup test test-offline demo verify cleanup
+.PHONY: setup install test test-offline demo verify cleanup
 
 setup:
 	uv sync --frozen
+
+install:
+	uv tool install --editable .
 
 # Offline unit tests plus the integration test against real B2 (needs B2 credentials).
 test:
