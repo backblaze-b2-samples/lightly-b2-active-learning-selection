@@ -35,6 +35,22 @@ Step by step, with the test inputs `examples/fetch.sh` downloads: [docs/walkthro
 wrote, prints the report, and deletes what it wrote. The demo writes under
 `lightly-b2-active-learning-selection/<nonce>/` in the bucket named by `B2_BUCKET_NAME`.
 
+### Install the command
+
+To call `lightly-b2-select` from any directory, install it globally with uv:
+
+```bash
+uv tool install git+https://github.com/backblaze-b2-samples/lightly-b2-active-learning-selection
+lightly-b2-select --help
+```
+
+To try it without installing, use
+`uvx --from git+https://github.com/backblaze-b2-samples/lightly-b2-active-learning-selection lightly-b2-select --help`.
+From a clone, `make install` installs it in editable mode (`uv tool install --editable .`), and
+`uv run lightly-b2-select` runs it without installing. The command reads the `B2_*` environment
+variables, and fills any that are unset from a `.env` file in the current directory.
+`lightly-b2-select` is a sample, not part of the official B2 command-line tool.
+
 `make test` runs the offline unit tests plus a smaller end-to-end test against your bucket (200
 images). `make test-offline` needs no credentials.
 
@@ -159,7 +175,7 @@ The EuroSAT download and local pools stay in `.local/`; delete that folder to re
 
 ## Use it on your own images
 
-The B2 commands (`upload`, `embed`, `select`, `report`, `verify`, `cleanup`) take `--prefix`
+The B2 commands of `lightly-b2-select` (`upload`, `embed`, `select`, `report`, `verify`, `cleanup`) take `--prefix`
 (default: none, so keys start at `pool/`, `embeddings/` and so on) and `--ledger FILE` to record
 what they write; `prepare-eurosat` and `demo` do not. `prepare-eurosat --out` must be a new or
 empty folder, or a pool that `prepare-eurosat` built itself (its `pool.json` carries the tool's
