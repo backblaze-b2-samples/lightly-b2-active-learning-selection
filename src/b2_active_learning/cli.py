@@ -21,7 +21,7 @@ def _store(args, ledger_required: bool = False) -> B2Store:
             raise ConfigError("use either --nonce or --prefix, not both")
         ledger_path = WORKDIR / "runs" / args.nonce / "ledger.jsonl"
         ledger = Ledger(ledger_path)
-        prefix = pipeline.run_prefix(args.nonce, ledger)
+        prefix = pipeline.run_prefix(args.nonce)
     else:
         prefix = args.prefix or ""
         ledger_path = Path(args.ledger) if getattr(args, "ledger", None) else None
